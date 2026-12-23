@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transformer Explainer — MHA & GQA (NumPy math)</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='4' fill='%234f46e5'/><text x='8' y='12' text-anchor='middle' font-size='10' fill='white' font-family='sans-serif'>T</text></svg>">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+
+<header class="sticky top-0 z-20 bg-[var(--background)] border-b border-[var(--border)] px-4 pt-2 pb-2">
+  <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+    <div class="font-bold text-lg tracking-tight whitespace-nowrap"><span class="text-[var(--primary)]">Transformer</span> Explainer
+      <span class="text-xs font-normal muted" id="subTitle">MHA · NumPy math</span></div>
+    <div class="flex gap-1" title="Attention architecture"><button class="btn on" id="mMHA">MHA</button><button class="btn" id="mGQA">GQA</button></div>
+    <select id="ex" class="inp" style="max-width:150px" title="Examples"></select>
+    <input id="txt" class="inp flex-1" style="min-width:220px" spellcheck="false">
+    <button id="gen" class="btn pri">Generate</button>
+    <label class="text-xs muted flex items-center gap-2">Temperature <input id="temp" type="range" min="0.1" max="2" step="0.1" value="0.8" class="accent-[var(--primary)]" style="width:90px"><span id="tempV" class="font-mono text-[var(--foreground)]">0.8</span></label>
+    <div class="flex items-center gap-2 text-xs muted">
+      <span>Sampling</span>
+      <label class="flex items-center gap-1 cursor-pointer"><input type="radio" name="sampMode" id="smK" value="k" checked class="accent-[var(--primary)]"> Top-k</label>
+      <label class="flex items-center gap-1 cursor-pointer"><input type="radio" name="sampMode" id="smP" value="p" class="accent-[var(--primary)]"> Top-p</label>
+      <input id="sampV" type="range" min="1" max="20" step="1" value="5" class="accent-[var(--primary)]" style="width:80px">
+      <span id="sampLbl" class="font-mono text-[var(--foreground)]">k=5</span>
+    </div>
+    <button class="btn" id="openGpu" title="How the GPU computes all dot products at once (GEMM / Tensor Cores)">⚡ GPU · GEMM</button>
+    <div class="flex gap-1"><button class="btn" id="tLight" title="Light mode">☀ Light</button><button class="btn" id="tDark" title="Dark mode">🌙 Dark</button></div>
+    <div class="flex gap-1"><button class="btn on" id="lEN">EN</button><button class="btn" id="lAR">دارجة</button></div>
+  </div>
+  <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2 text-xs">
+    <span class="text-sm font-semibold">Transformer Block <span id="bn">1</span> of 6</span>
+    <button class="btn" id="bp">‹</button><button class="btn" id="bx">›</button>
+    <span class="muted" id="archDesc">d_model = 1024 · 2 heads × 512 (MHA: every head has its own Q, K, V) · MLP 1024→4096→1024 · 6 blocks</span>
+    <span id="status" class="muted font-mono"></span>
+    <span class="ml-auto flex items-center gap-1"><span class="muted">zoom</span><button class="btn" id="zo">−</button><button class="btn" id="zf">fit</button><button class="btn" id="zi">+</button></span>
+  </div>
+  <div class="flex flex-wrap items-center justify-between gap-2 mt-2">
+    <div id="navStrip" class="flex items-center gap-1 overflow-x-auto whitespace-nowrap pb-0.5"></div>
+    <div id="legend" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs muted"></div>
+  </div>
+  <div id="hint" class="text-xs muted mt-1"></div>
+</header>
+
+<main id="wrap" class="overflow-auto px-2 pb-4"><svg id="stage" xmlns="http://www.w3.org/2000/svg"></svg></main>
+<div id="tip" class="tip" style="display:none"></div>
+<div id="modalRoot"></div>
+<div id="busy">computing…</div>
+
+<script src="app.js" defer></script>
+</body>
+</html>
