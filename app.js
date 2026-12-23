@@ -18,8 +18,8 @@ if(!getComputedStyle(document.documentElement).getPropertyValue('--background').
   applyThemeMode('light');
 }
 /* ================= config ================= */
-const D=1024,H=2,DH=512,DFF=4096,NB=6,MAXT=14,SQ=Math.sqrt(DH);
-const C3={Q:'59,130,246',K:'239,68,68',V:'16,185,129',H:['245,158,11','20,184,166'],M:'234,88,12',POS:'234,88,12',NEG:'37,99,235',G:'100,116,139'};
+const D=768,H=6,DH=128,DFF=3072,HKV_GQA=2,GS=H/HKV_GQA,NB=6,MAXT=14,SQ=Math.sqrt(DH);
+const C3={Q:'59,130,246',K:'239,68,68',V:'16,185,129',H:['245,158,11','20,184,166','139,92,246','236,72,153','14,165,233','132,204,22'],M:'234,88,12',POS:'234,88,12',NEG:'37,99,235',G:'100,116,139'};
 const EXAMPLES=['Data visualization empowers users to','Artificial intelligence is transforming the','The students opened their','Moroccan mint tea is','The GPU computes every matrix'];
 const SPLITS={empowers:['em','powers'],transforming:['transform','ing'],moroccan:['Moroc','can']};
 const CAND_W=['visualize','create','see','make','easily','quickly','explore','find','understand','build','better','identify','take','visually','analyze','discover','design','get','view','compare','use','generate','the','a','data','insights','and','with','their','patterns','learn','models','world','in','of','information','complex','books','stories','charts','new','more','share','sweet','hot','delicious','fast','multiplication'];
@@ -45,7 +45,7 @@ const pidx=(s,i)=>(((i^(s&PM))+((s>>>10)&PM))&PM);
 const pw=(s,i,std)=>Math.fround(POOL[pidx(s,i)]*std);
 
 const SE=seed('wte'),SP=seed('wpe'),SU=seed('lm_head');
-const STD={E:1,P:.5,qkv:1/32,o:1/32,f1:1/32,f2:1/64,b:.02,U:3/32};
+const STD={E:1,P:.5,qkv:1/28,o:1/28,f1:1/28,f2:1/56,b:.02,U:3/28};
 const CANDS=CAND_W.map(w=>({w,id:tokId(w)}));
 function tokenize(text){const out=[];text.trim().split(/\s+/).filter(Boolean).forEach(w=>{const parts=SPLITS[w.toLowerCase()]||[w];parts.forEach(p=>out.push({text:p,id:tokId(p)}));});return out.slice(0,MAXT);}
 function rms(a){let s=0;for(let i=0;i<a.length;i++)s+=a[i]*a[i];return Math.sqrt(s/a.length)||1;}
@@ -66,14 +66,14 @@ function addArr(a,b){const c=new Float32Array(a.length);for(let i=0;i<a.length;i
 function cat(a,b){if(!a)return b;const c=new Float32Array(a.length+b.length);c.set(a);c.set(b,a.length);return c;}
 // P = trace of the same block for the first P.T tokens (causal ⇒ old rows never change, like a KV cache): only new rows are computed
 function runBlock(x,T,b,P,mode){
-  const gqa=mode==='gqa',kvDim=gqa?DH:D;
+  const gqa=mode==='gqa',nkv=gqa?HKV_GQA:H,kvDim=nkv*DH;
   const T0=P?P.T:0,Tn=T-T0,s=seedsOf(b),xn=x.subarray(T0*D);
   const Ln=layerNorm(xn,Tn,D),L1={y:cat(P&&P.L1.y,Ln.y),mean:(P?P.L1.mean:[]).concat(Ln.mean),std:(P?P.L1.std:[]).concat(Ln.std)};
   const bq=P?P.bq:biasArr(s.bq,D),bk=P?P.bk:biasArr(s.bk,kvDim),bv=P?P.bv:biasArr(s.bv,kvDim),bo=P?P.bo:biasArr(s.bo,D),b1=P?P.b1:biasArr(s.b1,DFF),b2=P?P.b2:biasArr(s.b2,D);
   const Q=cat(P&&P.Q,matmulW(Ln.y,Tn,D,D,s.q,STD.qkv,bq)),K=cat(P&&P.K,matmulW(Ln.y,Tn,D,kvDim,s.k,STD.qkv,bk)),V=cat(P&&P.V,matmulW(Ln.y,Tn,D,kvDim,s.v,STD.qkv,bv));
   const scores=[],A=[],out=new Float32Array(T*D);if(P)out.set(P.out.subarray(0,T0*D));
   for(let h=0;h<H;h++){
-    const S0=new Float64Array(T*T),Aw=new Float64Array(T*T),o=h*DH,ko=gqa?0:o;
+    const S0=new Float64Array(T*T),Aw=new Float64Array(T*T),o=h*DH,kvh=gqa?Math.floor(h/GS):h,ko=kvh*DH;
     for(let i=0;i<T;i++)for(let j=0;j<T;j++){if(i<T0&&j<T0){S0[i*T+j]=P.scores[h][i*T0+j];continue;}let d=0;for(let k=0;k<DH;k++)d+=Q[i*D+o+k]*K[j*kvDim+ko+k];S0[i*T+j]=d;}
     for(let i=0;i<T;i++){if(i<T0){for(let j=0;j<T0;j++)Aw[i*T+j]=P.A[h][i*T0+j];continue;}let m=-Infinity;for(let j=0;j<=i;j++)m=Math.max(m,S0[i*T+j]/SQ);let z=0;for(let j=0;j<=i;j++){const e=Math.exp(S0[i*T+j]/SQ-m);Aw[i*T+j]=e;z+=e;}for(let j=0;j<=i;j++)Aw[i*T+j]/=z;}
     for(let i=T0;i<T;i++)for(let k=0;k<DH;k++){let acc=0;for(let j=0;j<=i;j++)acc+=Aw[i*T+j]*V[j*kvDim+ko+k];out[i*D+o+k]=acc;}
@@ -83,7 +83,7 @@ function runBlock(x,T,b,P,mode){
   const L2n=layerNorm(midN,Tn,D),L2={y:cat(P&&P.L2.y,L2n.y),mean:(P?P.L2.mean:[]).concat(L2n.mean),std:(P?P.L2.std:[]).concat(L2n.std)};
   const hidN=matmulW(L2n.y,Tn,D,DFF,s.f1,STD.f1,b1),actN=new Float32Array(hidN.length);for(let i=0;i<hidN.length;i++)actN[i]=gelu(hidN[i]);
   const mlpN=matmulW(actN,Tn,DFF,D,s.f2,STD.f2,b2),yN=addArr(midN,mlpN);
-  return {T,mode,kvDim,x,L1,Q,K,V,bq,bk,bv,scores,A,out,bo,attn:cat(P&&P.attn,attnN),mid:cat(P&&P.mid,midN),L2,b1,hid:cat(P&&P.hid,hidN),act:cat(P&&P.act,actN),b2,mlp:cat(P&&P.mlp,mlpN),y:cat(P&&P.y,yN),s};
+  return {T,mode,nkv,kvDim,x,L1,Q,K,V,bq,bk,bv,scores,A,out,bo,attn:cat(P&&P.attn,attnN),mid:cat(P&&P.mid,midN),L2,b1,hid:cat(P&&P.hid,hidN),act:cat(P&&P.act,actN),b2,mlp:cat(P&&P.mlp,mlpN),y:cat(P&&P.y,yN),s};
 }
 const S={text:EXAMPLES[0],tokens:[],blocks:null,emb:null,final:null,block:0,head:0,mode:'mha',temp:.8,sampMode:'k',k:5,p:.9,tie:false,attn4d:false,lang:'en',zoom:1,zoomSet:false,gen:0,lastGen:-1,modal:null};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -132,35 +132,35 @@ const SEQ=rgb=>n=>`rgba(${rgb},${clamp(n,0,1).toFixed(3)})`;
 
 /* ================= texts (EN / Darija) ================= */
 const EXP={
-emb:{en:"Every token → an ID → the ID selects ONE row of the embedding table E (50257, 1024). Then the position row P[pos] is added (GPT-2 style, not RoPE). Result: X, one row of 1024 numbers per token.",ar:"كل token كيولي ID، والـ ID كيختار سطر واحد من جدول E (50257, 1024). من بعد كنزيدو سطر البلاصة P[pos] (بحال GPT-2، ماشي RoPE). النتيجة X: كل token عندو سطر فيه 1024 رقم."},
-embB:{en:"Blocks 2…6 don't look at the embedding again: their input is simply the output of the previous block, same shape (T, 1024), but with different weights.",ar:"البلوكات 2…6 ما كيرجعوش للـ embedding: الدخلة ديالهم هي الخرجة ديال البلوك اللي قبل، نفس الشكل (T, 1024)، ولكن بأوزان أخرين."},
-ln:{en:"LayerNorm works on each row (token) alone: subtract its mean μ, divide by its std σ → the 1024 numbers get mean 0 and std 1 (then ×γ + β; at init γ=1, β=0). original_x is saved BEFORE this, for the residual.",ar:"LayerNorm كتخدم على كل سطر (token) بوحدو: كتنقص المتوسط μ وكتقسم على σ → الـ 1024 رقم كيوليو متوسطهم 0 وانحرافهم 1 (ومن بعد ×γ + β؛ فالبداية γ=1 و β=0). original_x كنحتافظو بيه قبل هادشي باش نديرو بيه الـ residual."},
-qkv:{en:"The projection happens OUTSIDE the heads, on the full 1024. Fused version: one matrix W_qkv (1024, 3072) = [W_Q | W_K | W_V]. Each output cell = one row of X (1024 numbers) · one column of W (1024 numbers) = 1024 multiplications added together. Hover any cell of the result.",ar:"الـ projection كتوقع برا الـ heads، على 1024 كاملين. النسخة Fused: مصفوفة وحدة W_qkv (1024, 3072) = [W_Q | W_K | W_V]. كل خانة فالنتيجة = سطر من X (1024 رقم) · عمود من W (1024 رقم) = 1024 ضربة ومن بعد كنجمعوهم. دوز الفأرة على أي خانة فالنتيجة."},
-qkv_gqa:{en:"GQA projection: Q keeps 2 heads = 1024 columns, while K and V only compute 1 shared KV head = 512 columns each! So fused W_qkv is (1024, 2048) instead of (1024, 3072) — cutting K/V weights and KV cache by 50%.",ar:"الـ projection فـ GQA: ‏Q كيبقاو فيه 2 heads = 1024 عمود، أما K و V كيتحسبو غير بـ 1 KV head مشترك = 512 عمود لكل واحد! إذن W_qkv كيولي (1024, 2048) بلاصة (1024, 3072) — وكنقصو 50% من الكاش ديال K/V."},
-qkvW:{en:"Same thing, unfused: X (T,1024) @ W (1024,1024) + b = (T,1024). The fused result is exactly Q, K and V glued side by side.",ar:"نفس الحاجة بلا fused: X (T,1024) @ W (1024,1024) + b = (T,1024). النتيجة ديال fused هي Q و K و V لاصقين جنب لجنب."},
-qkvW_gqa:{en:"Unfused in GQA: Q still uses (1024, 1024) → (T, 1024), while K and V use smaller (1024, 512) weights → (T, 512) shared by both Query heads.",ar:"بلا fused فـ GQA: ‏Q كيبقى يضرب فـ (1024, 1024) → (T, 1024)، أما K و V كيضربو غير فـ (1024, 512) → (T, 512) ومشتركين بين الـ Q heads بجوج."},
-split:{en:"Split by COLUMNS: columns 0…511 go to head 1, columns 512…1023 go to head 2. Normal MHA: each head gets its OWN Q, K and V (n_kv_heads = n_heads = 2). Nothing is shared — sharing K,V between heads would be GQA.",ar:"كنقسمو بالأعمدة: الأعمدة 0…511 للـ head 1، والأعمدة 512…1023 للـ head 2. MHA عادي: كل head عندو Q و K و V ديالو (n_kv_heads = n_heads = 2). والو مشترك — إلا تشاركو K,V بين الـ heads غادي يولي GQA."},
-split_gqa:{en:"GQA mode: Q splits into Head 1 (cols 0…511) and Head 2 (cols 512…1023), while K (T, 512) and V (T, 512) stay as ONE shared KV head used by BOTH Head 1 and Head 2!",ar:"فـ GQA: ‏Q كيتقسم لـ Head 1 (الأعمدة 0…511) و Head 2 (الأعمدة 512…1023)، أما K (T, 512) و V (T, 512) كيبقاو KV head واحد مشترك كيخدمو بيه Head 1 و Head 2 بجوج!"},
-a0:{en:"Inside the head there is no 1024 anymore, only 512. Q_h (T,512) @ K_hᵀ (512,T) = S (T,T). .T flips K_h: rows ↔ columns. Cell [i,j] = row i of Q_h · row j of K_h = 512 multiplications → how much token i 'matches' token j.",ar:"داخل الـ head ماكاينش 1024، غير 512. Q_h (T,512) @ K_hᵀ (512,T) = S (T,T). ‎.T كتقلب K_h: السطور ↔ الأعمدة. الخانة [i,j] = سطر i من Q_h · سطر j من K_h = 512 ضربة → شحال token i كيتوافق مع token j."},
-a0_4d:{en:"In batched 4D tensors (B, 2, T, 512), .T would flip ALL 4 axes into (512, T, 2, B) — wrong! Instead we use .mT (swapaxes -1, -2) to transpose only the last two dims → (B, 2, 512, T), so one @ runs BOTH heads in parallel.",ar:"فـ 4D tensors (B, 2, T, 512)، ‎.T كتقلب الأبعاد بربعة لـ (512, T, 2, B) — غلط! داكشي علاش كنستعملو ‎.mT (swapaxes -1, -2) اللي كتقلب غير آخر جوج أبعاد → (B, 2, 512, T)، وهكا @ وحدة كتحسب الـ heads بجوج فدقة واحدة."},
-a0_4d_gqa:{en:"In GQA 4D tensors: Q has 2 heads (B, 2, T, 512), while K has 1 head (B, 1, T, 512). We repeat/broadcast K along the head axis → (B, 2, T, 512), then .mT swaps the last two dims → (B, 2, 512, T).",ar:"فـ GQA 4D: ‏Q عندو 2 heads ‏(B, 2, T, 512)، أما K عندو 1 head ‏(B, 1, T, 512). كنعاودو K على محور الـ heads (repeat/broadcast) → (B, 2, T, 512)، ومن بعد ‎.mT كتقلب آخر جوج أبعاد → (B, 2, 512, T)."},
-a1:{en:"Divide every score by √512 ≈ 22.63 so the numbers stay small; otherwise softmax becomes almost one-hot.",ar:"كنقسمو كل score على √512 ≈ 22.63 باش الأرقام يبقاو صغار، وإلا softmax غادي يعطي تقريبا 1 لوحدة و 0 للباقي."},
+emb:{en:"Every token → an ID → the ID selects ONE row of the embedding table E (50257, 768). Then the position row P[pos] is added (GPT-2 style, not RoPE). Result: X, one row of 768 numbers per token.",ar:"كل token كيولي ID، والـ ID كيختار سطر واحد من جدول E (50257, 768). من بعد كنزيدو سطر البلاصة P[pos] (بحال GPT-2، ماشي RoPE). النتيجة X: كل token عندو سطر فيه 768 رقم."},
+embB:{en:"Blocks 2…6 don't look at the embedding again: their input is simply the output of the previous block, same shape (T, 768), but with different weights.",ar:"البلوكات 2…6 ما كيرجعوش للـ embedding: الدخلة ديالهم هي الخرجة ديال البلوك اللي قبل، نفس الشكل (T, 768)، ولكن بأوزان أخرين."},
+ln:{en:"LayerNorm works on each row (token) alone: subtract its mean μ, divide by its std σ → the 768 numbers get mean 0 and std 1 (then ×γ + β; at init γ=1, β=0). original_x is saved BEFORE this, for the residual.",ar:"LayerNorm كتخدم على كل سطر (token) بوحدو: كتنقص المتوسط μ وكتقسم على σ → الـ 768 رقم كيوليو متوسطهم 0 وانحرافهم 1 (ومن بعد ×γ + β؛ فالبداية γ=1 و β=0). original_x كنحتافظو بيه قبل هادشي باش نديرو بيه الـ residual."},
+qkv:{en:"The projection happens OUTSIDE the heads, on the full 768. Fused version: one matrix W_qkv (768, 2304) = [W_Q | W_K | W_V]. Each output cell = one row of X (768 numbers) · one column of W (768 numbers) = 768 multiplications added together. Hover any cell of the result.",ar:"الـ projection كتوقع برا الـ heads، على 768 كاملين. النسخة Fused: مصفوفة وحدة W_qkv (768, 2304) = [W_Q | W_K | W_V]. كل خانة فالنتيجة = سطر من X (768 رقم) · عمود من W (768 رقم) = 768 ضربة ومن بعد كنجمعوهم. دوز الفأرة على أي خانة فالنتيجة."},
+qkv_gqa:{en:"GQA projection: Q keeps 6 heads = 768 columns, while K and V only compute 2 KV heads = 256 columns each! So fused W_qkv is (768, 1280) instead of (768, 2304) — cutting K/V weights and KV cache by 67%.",ar:"الـ projection فـ GQA: ‏Q كيبقاو فيه 6 heads = 768 عمود، أما K و V كيتحسبو غير بـ 2 KV heads = 256 عمود لكل واحد! إذن W_qkv كيولي (768, 1280) بلاصة (768, 2304) — وكنقصو 67% من الكاش ديال K/V."},
+qkvW:{en:"Same thing, unfused: X (T,768) @ W (768,768) + b = (T,768). The fused result is exactly Q, K and V glued side by side.",ar:"نفس الحاجة بلا fused: X (T,768) @ W (768,768) + b = (T,768). النتيجة ديال fused هي Q و K و V لاصقين جنب لجنب."},
+qkvW_gqa:{en:"Unfused in GQA: Q still uses (768, 768) → (T, 768), while K and V use smaller (768, 256) weights → (T, 256) = 2 KV heads shared across the 6 Q heads (3 Q per KV).",ar:"بلا fused فـ GQA: ‏Q كيبقى يضرب فـ (768, 768) → (T, 768)، أما K و V كيضربو غير فـ (768, 256) → (T, 256) = 2 KV heads مشتركين بين الـ 6 Q heads (كل 3 Q على KV واحد)."},
+split:{en:"Split by COLUMNS into 6 heads of 128 columns each (0…127, 128…255, …, 640…767). Normal MHA: each of the 6 heads gets its OWN Q, K and V (n_kv_heads = n_heads = 6).",ar:"كنقسمو بالأعمدة لـ 6 heads، كل واحد فيه 128 عمود (0…127, 128…255, …, 640…767). MHA عادي: كل head عندو Q و K و V ديالو (n_kv_heads = n_heads = 6)."},
+split_gqa:{en:"GQA mode: Q splits into 6 heads of 128 cols, while K (T, 256) and V (T, 256) split into 2 KV groups! Group 1 (Heads 1–3) shares KV[:, 0:128], and Group 2 (Heads 4–6) shares KV[:, 128:256].",ar:"فـ GQA: ‏Q كيتقسم لـ 6 heads من 128 عمود، أما K (T, 256) و V (T, 256) كيتقسمو غير لـ 2 KV groups! الـ Group 1 (Heads 1–3) كيشاركو KV[:, 0:128]، و Group 2 (Heads 4–6) كيشاركو KV[:, 128:256]."},
+a0:{en:"Inside the head there is no 768 anymore, only 128. Q_h (T,128) @ K_hᵀ (128,T) = S (T,T). .T flips K_h: rows ↔ columns. Cell [i,j] = row i of Q_h · row j of K_h = 128 multiplications → how much token i 'matches' token j.",ar:"داخل الـ head ماكاينش 768، غير 128. Q_h (T,128) @ K_hᵀ (128,T) = S (T,T). ‎.T كتقلب K_h: السطور ↔ الأعمدة. الخانة [i,j] = سطر i من Q_h · سطر j من K_h = 128 ضربة → شحال token i كيتوافق مع token j."},
+a0_4d:{en:"In batched 4D tensors (B, 6, T, 128), .T would flip ALL 4 axes into (128, T, 6, B) — wrong! Instead we use .mT (swapaxes -1, -2) to transpose only the last two dims → (B, 6, 128, T), so one @ runs all 6 heads in parallel.",ar:"فـ 4D tensors (B, 6, T, 128)، ‎.T كتقلب الأبعاد بربعة لـ (128, T, 6, B) — غلط! داكشي علاش كنستعملو ‎.mT (swapaxes -1, -2) اللي كتقلب غير آخر جوج أبعاد → (B, 6, 128, T)، وهكا @ وحدة كتحسب الـ 6 heads كاملين فدقة واحدة."},
+a0_4d_gqa:{en:"In GQA 4D tensors: Q has 6 heads (B, 6, T, 128), while K has 2 KV heads (B, 2, T, 128). We repeat each KV head ×3 along the head axis → (B, 6, T, 128), then .mT swaps the last two dims → (B, 6, 128, T).",ar:"فـ GQA 4D: ‏Q عندو 6 heads ‏(B, 6, T, 128)، أما K عندو 2 KV heads ‏(B, 2, T, 128). كنعاودو كل KV head 3 مرات (repeat ×3) → (B, 6, T, 128)، ومن بعد ‎.mT كتقلب آخر جوج أبعاد → (B, 6, 128, T)."},
+a1:{en:"Divide every score by √128 ≈ 11.31 so the numbers stay small; otherwise softmax becomes almost one-hot.",ar:"كنقسمو كل score على √128 ≈ 11.31 باش الأرقام يبقاو صغار، وإلا softmax غادي يعطي تقريبا 1 لوحدة و 0 للباقي."},
 a2:{en:"Causal mask: token i may only look at itself and the tokens before it. Everything above the diagonal (j > i = the future) becomes −∞.",ar:"Causal mask: token i يقدر يشوف غير راسو واللي قبلو. كلشي فوق القطر (j > i = المستقبل) كيولي −∞."},
 a3:{en:"Softmax on each ROW: p = e^(s − max) / Σ e^(s − max). e^−∞ = 0, so the future gets weight 0. Every row sums to 1. Hover a row to see its calculation.",ar:"Softmax على كل سطر: p = e^(s − max) / Σ e^(s − max). ‏e^−∞ = 0 إذن المستقبل كياخد 0. مجموع كل سطر = 1. دوز الفأرة على سطر باش تشوف الحساب ديالو."},
-a4:{en:"A (T,T) @ V_h (T,512) = out_h (T,512). Row i of the output = Σ_j A[i,j] · V_h[j] — a weighted mix of the value rows of the tokens that token i looks at.",ar:"A (T,T) @ V_h (T,512) = out_h (T,512). السطر i فالخرجة = Σ_j A[i,j] · V_h[j] — خليط موزون ديال سطور V ديال الـ tokens اللي token i كيشوف فيهم."},
-cat0:{en:"CONCATENATE the heads side by side (do NOT add them): [out_1 | out_2] = (T, 512+512) = (T, 1024). Columns 0…511 come from head 1, 512…1023 from head 2.",ar:"كنلصقو الـ heads جنب لجنب (ماشي كنجمعوهم!): [out_1 | out_2] = (T, 512+512) = (T, 1024). الأعمدة 0…511 جاية من head 1، و 512…1023 من head 2."},
-cat1:{en:"W_O (1024, 1024) = the output weights. Each output cell = a full concat row (1024 numbers, both heads) · one column of W_O (1024) → this is where the heads get MIXED together.",ar:"W_O (1024, 1024) = الأوزان ديال الخرجة. كل خانة = سطر concat كامل (1024 رقم، بجوج heads) · عمود من W_O (1024) → هنا فين كيتخلطو الـ heads مع بعضياتهم."},
-res1:{en:"Residual: mid_x = original_x + attention_out, cell by cell (same shape (T,1024)). The original information flows around the attention.",ar:"Residual: mid_x = original_x + attention_out خانة بخانة (نفس الشكل (T,1024)). المعلومة الأصلية كتدوز من جنب الـ attention."},
-res2:{en:"Second residual: out = mid_x + MLP_out. This (T,1024) is the output of the block = the input of the next block.",ar:"الـ residual التاني: out = mid_x + MLP_out. هاد (T,1024) هي الخرجة ديال البلوك = الدخلة ديال البلوك اللي من بعد."},
-m1:{en:"Expand: (T,1024) @ W1 (1024, 4096) + b1 = (T, 4096). Every token gets 4× more numbers. Each token is processed alone here (no mixing between tokens).",ar:"التكبير: (T,1024) @ W1 (1024, 4096) + b1 = (T, 4096). كل token كياخد 4 مرات أرقام كثر. هنا كل token كيتعالج بوحدو (ما كاينش خلط بين الـ tokens)."},
-m2:{en:"GELU is applied to each of the T×4096 numbers alone: negatives are squashed toward 0, positives pass almost unchanged.",ar:"GELU كتطبق على كل رقم من T×4096 بوحدو: السالبين كيتزيرو قريب من 0، والموجبين كيدوزو تقريبا كيف ما هوما."},
-m3:{en:"Contract back: (T,4096) @ W2 (4096, 1024) + b2 = (T,1024). Here each cell is a dot product of 4096 numbers.",ar:"كنرجعو نصغرو: (T,4096) @ W2 (4096, 1024) + b2 = (T,1024). هنا كل خانة هي dot product ديال 4096 رقم."},
-o0:{en:"After the last block: a final LayerNorm, then only the LAST token's row (1, 1024) is used to predict the next token.",ar:"من بعد آخر بلوك: LayerNorm أخير، ومن بعد كناخدو غير السطر ديال آخر token (1, 1024) باش نتوقعو الكلمة الجاية."},
-o1:{en:"LM head: (1,1024) @ W_U (1024, 50257) = logits (1, 50257): one score per vocabulary word. Here 48 candidate columns are shown. You can toggle Separate W_U vs GPT-2 Weight Tying (W_U = Eᵀ).",ar:"LM head: ‏(1,1024) @ W_U (1024, 50257) = logits (1, 50257): score لكل كلمة فالـ vocabulary. هنا كنوريو 48 عمود. تقدر تبدل بين W_U بوحدها و Weight Tying ديال GPT-2 (W_U = Eᵀ)."},
-o1_tie:{en:"Weight Tying ON (W_U = Eᵀ): the LM head reuses the SAME embedding matrix E transposed! With untrained random weights, h still correlates with the last token's embedding row; in a trained GPT-2 it shares word geometry and saves 51M parameters.",ar:"Weight Tying خدام (W_U = Eᵀ): LM head كيعاود يستعمل نفس مصفوفة الـ embedding E مقلوبة! بأوزان عشوائية غير متعلمة، h كيبقى قريب من آخر token؛ فـ GPT-2 متعلم هادشي كيشارك الهندسة ديال الكلمات وكينقص 51M باراميتر."},
+a4:{en:"A (T,T) @ V_h (T,128) = out_h (T,128). Row i of the output = Σ_j A[i,j] · V_h[j] — a weighted mix of the value rows of the tokens that token i looks at.",ar:"A (T,T) @ V_h (T,128) = out_h (T,128). السطر i فالخرجة = Σ_j A[i,j] · V_h[j] — خليط موزون ديال سطور V ديال الـ tokens اللي token i كيشوف فيهم."},
+cat0:{en:"CONCATENATE the 6 heads side by side (do NOT add them): [out_1 | … | out_6] = (T, 6×128) = (T, 768). Each head owns 128 columns.",ar:"كنلصقو الـ 6 heads جنب لجنب (ماشي كنجمعوهم!): [out_1 | … | out_6] = (T, 6×128) = (T, 768). كل head عندو 128 عمود."},
+cat1:{en:"W_O (768, 768) = the output weights. Each output cell = a full concat row (768 numbers, all 6 heads) · one column of W_O (768) → this is where the 6 heads get MIXED together.",ar:"W_O (768, 768) = الأوزان ديال الخرجة. كل خانة = سطر concat كامل (768 رقم، الـ 6 heads كاملين) · عمود من W_O (768) → هنا فين كيتخلطو الـ 6 heads مع بعضياتهم."},
+res1:{en:"Residual: mid_x = original_x + attention_out, cell by cell (same shape (T,768)). The original information flows around the attention.",ar:"Residual: mid_x = original_x + attention_out خانة بخانة (نفس الشكل (T,768)). المعلومة الأصلية كتدوز من جنب الـ attention."},
+res2:{en:"Second residual: out = mid_x + MLP_out. This (T,768) is the output of the block = the input of the next block.",ar:"الـ residual التاني: out = mid_x + MLP_out. هاد (T,768) هي الخرجة ديال البلوك = الدخلة ديال البلوك اللي من بعد."},
+m1:{en:"Expand: (T,768) @ W1 (768, 3072) + b1 = (T, 3072). Every token gets 4× more numbers. Each token is processed alone here (no mixing between tokens).",ar:"التكبير: (T,768) @ W1 (768, 3072) + b1 = (T, 3072). كل token كياخد 4 مرات أرقام كثر. هنا كل token كيتعالج بوحدو (ما كاينش خلط بين الـ tokens)."},
+m2:{en:"GELU is applied to each of the T×3072 numbers alone: negatives are squashed toward 0, positives pass almost unchanged.",ar:"GELU كتطبق على كل رقم من T×3072 بوحدو: السالبين كيتزيرو قريب من 0، والموجبين كيدوزو تقريبا كيف ما هوما."},
+m3:{en:"Contract back: (T,3072) @ W2 (3072, 768) + b2 = (T,768). Here each cell is a dot product of 3072 numbers.",ar:"كنرجعو نصغرو: (T,3072) @ W2 (3072, 768) + b2 = (T,768). هنا كل خانة هي dot product ديال 3072 رقم."},
+o0:{en:"After the last block: a final LayerNorm, then only the LAST token's row (1, 768) is used to predict the next token.",ar:"من بعد آخر بلوك: LayerNorm أخير، ومن بعد كناخدو غير السطر ديال آخر token (1, 768) باش نتوقعو الكلمة الجاية."},
+o1:{en:"LM head: (1,768) @ W_U (768, 50257) = logits (1, 50257): one score per vocabulary word. Here 48 candidate columns are shown. You can toggle Separate W_U vs GPT-2 Weight Tying (W_U = Eᵀ).",ar:"LM head: ‏(1,768) @ W_U (768, 50257) = logits (1, 50257): score لكل كلمة فالـ vocabulary. هنا كنوريو 48 عمود. تقدر تبدل بين W_U بوحدها و Weight Tying ديال GPT-2 (W_U = Eᵀ)."},
+o1_tie:{en:"Weight Tying ON (W_U = Eᵀ): the LM head reuses the SAME embedding matrix E transposed! With untrained random weights, h still correlates with the last token's embedding row; in a trained GPT-2 it shares word geometry and saves 38.6M parameters.",ar:"Weight Tying خدام (W_U = Eᵀ): LM head كيعاود يستعمل نفس مصفوفة الـ embedding E مقلوبة! بأوزان عشوائية غير متعلمة، h كيبقى قريب من آخر token؛ فـ GPT-2 متعلم هادشي كيشارك الهندسة ديال الكلمات وكينقص 38.6M باراميتر."},
 o2:{en:"Divide the logits by the temperature, apply Top-k (keep k highest) or Top-p (keep smallest set with cumulative prob ≥ p), re-normalize → sample one word. Generate appends it and runs again.",ar:"كنقسمو الـ logits على temperature، كنطبقو Top-k (أعلى k كلمات) أو Top-p (أصغر مجموعة مجموع احتمالاتها ≥ p)، كنعاودو التطبيع → وكنختارو كلمة. Generate كيزيدها ويعاود الحساب."},
 gpu:{en:"On a GPU this whole matmul is ONE GEMM: all the dot products are computed at the same time (Tensor Cores) — no Python loop.",ar:"فالـ GPU هاد الضرب كامل هو GEMM واحد: كاع الـ dot products كيتحسبو فنفس الوقت (Tensor Cores) — بلا loop."},
-gpuModal:{en:"In X(T,1024) @ W(1024,1024), a CPU loops cell-by-cell and can branch (if/switch). A GPU does NO if/switch inside GEMM: every Tensor Core executes the exact same multiply-accumulate (a·b + c) on matrix tiles simultaneously. Tensor Cores were introduced in NVIDIA Volta (2017) for AI matrix math, building on GPU parallel cores originally made for 3D graphics.",ar:"فـ X(T,1024) @ W(1024,1024)، الـ CPU كيدور خانة بخانة ويقدر يدير switch/if. الـ GPU ما كيديرش switch فـ GEMM: كاع الـ Tensor Cores كينفدو نفس العملية (a·b + c) على مربعات المصفوفة فدقة واحدة! الـ Tensor Cores تزادو فـ 2017 (NVIDIA Volta) للـ AI، فوق معمارية التوازي اللي كانت أصلا ديال الغرافيك 3D."},
+gpuModal:{en:"In X(T,768) @ W(768,768), a CPU loops cell-by-cell and can branch (if/switch). A GPU does NO if/switch inside GEMM: every Tensor Core executes the exact same multiply-accumulate (a·b + c) on matrix tiles simultaneously. Tensor Cores were introduced in NVIDIA Volta (2017) for AI matrix math, building on GPU parallel cores originally made for 3D graphics.",ar:"فـ X(T,768) @ W(768,768)، الـ CPU كيدور خانة بخانة ويقدر يدير switch/if. الـ GPU ما كيديرش switch فـ GEMM: كاع الـ Tensor Cores كينفدو نفس العملية (a·b + c) على مربعات المصفوفة فدقة واحدة! الـ Tensor Cores تزادو فـ 2017 (NVIDIA Volta) للـ AI، فوق معمارية التوازي اللي كانت أصلا ديال الغرافيك 3D."},
 rand:{en:"Weights are random (seeded), not trained — so the predicted words are meaningless, but every number is the real result of the NumPy math shown. Click any part of the diagram to open its math.",ar:"الأوزان عشوائية (seed)، ماشي متعلمة — داكشي علاش الكلمات المتوقعة ما عندهاش معنى، ولكن كل رقم هو النتيجة الحقيقية ديال الحساب. كليكي على أي جزء فالرسم باش يتحل الحساب ديالو."}
 };
 const tx=k=>EXP[k][S.lang];
@@ -260,12 +260,12 @@ let LAYOUT=null;
 function render(){
   if(!S.blocks)return;TIPS.length=0;
   const T=S.tokens.length,b=S.block,h=S.head,tr=S.blocks[b],toks=S.tokens.map(t=>t.text),F=S.final;
-  const gqa=tr.mode==='gqa',kvDim=tr.kvDim,ko=gqa?0:h*DH;
+  const gqa=tr.mode==='gqa',kvDim=tr.kvDim,kvh=gqa?Math.floor(h/GS):h,ko=kvh*DH,qkvOut=D+2*kvDim;
   const rowH=T<=7?40:T<=10?32:27,shh=Math.min(rowH-14,22),top=186;
   const Y=i=>top+i*rowH+rowH/2,bottom=top+T*rowH,gw=T*rowH;
-  const EW=44,QW=16,QCW=36,CW=58,WOW=40,MW=30,HW=84,SKW=96,LMW=74,X={};
+  const EW=44,QW=16,QCW=36,CW=72,WOW=40,MW=30,HW=84,SKW=96,LMW=74,X={};
   X.tok=104;X.emb=112;X.ln1=X.emb+EW+24;X.qkv=X.ln1+36;X.qkvE=X.qkv+3*QW+6;
-  X.hp=X.qkvE+62;X.qc=X.hp+22;X.grid=X.qc+QCW+40;X.vc=X.grid+gw+36;X.out=X.vc+EW+32;X.hpE=X.out+EW+22;
+  X.hp=X.qkvE+74;X.qc=X.hp+22;X.grid=X.qc+QCW+40;X.vc=X.grid+gw+36;X.out=X.vc+EW+32;X.hpE=X.out+EW+22;
   X.cat=X.hpE+40;X.wo=X.cat+CW+22;X.att=X.wo+WOW+22;X.r1=X.att+EW+34;X.ln2=X.r1+28;X.m0=X.ln2+30;X.mh=X.m0+MW+70;X.m1=X.mh+HW+70;X.r2=X.m1+MW+34;X.bo=X.r2+26;
   X.stk=X.bo+EW+46;X.fin=X.stk+SKW+40;X.lm=X.fin+EW+34;X.pr=X.lm+LMW+130;
   const Wd=X.pr+175,busY=j=>bottom+18+j*4,hpTop=80,hpBot=busY(T)+40,NP=14,py=j=>96+j*24;
@@ -274,7 +274,7 @@ function render(){
   const G=`rgba(${C3.G},`;let s='';
   // block background
   s+=`<rect x="${X.ln1-16}" y="40" width="${X.bo+EW+16-(X.ln1-16)}" height="${Ht-48}" rx="16" fill="${G}.05)" stroke="var(--border)" stroke-dasharray="4 4"/>`;
-  s+=T_(X.ln1-4,Ht-14,`Transformer Block ${b+1} of ${NB}  ·  ${gqa?'GQA: 2 Q heads × 512, 1 shared KV (50% less KV)':'normal MHA: 2 heads × 512 (each head has own Q, K, V)'}`,'m');
+  s+=T_(X.ln1-4,Ht-14,`Transformer Block ${b+1} of ${NB}  ·  ${gqa?`GQA: ${H} Q heads × ${DH}, ${HKV_GQA} shared KV groups (${GS} Q/group, 67% less KV)`:`normal MHA: ${H} heads × ${DH} (each head has own Q, K, V)`}`,'m');
   // headers (clearly clickable)
   s+=`<g class="click" data-open="emb">${T_(X.emb-60,28,(b===0?'Embedding':'Block '+(b+1)+' input')+' 🔍','hdr')}</g>`;
   s+=`<g class="click" data-open="qkv">${T_(X.ln1,28,(gqa?'Grouped-Query Self Attention':'Multi-head Self Attention')+' 🔍','hdr')}</g>`;
@@ -284,23 +284,23 @@ function render(){
   for(let i=0;i<T;i++)s+=`<path data-row="${i}" d="M${X.emb+EW},${Y(i)} H${X.bo}" stroke="var(--border)" stroke-width="${shh+8}" opacity=".35" fill="none"/>`;
   // residual arcs
   const arcY=58;
-  s+=`<g class="click" data-open="res1" ${tipA('<b>Residual 1</b><br>original_x is carried around the attention and added back:<br>mid_x = original_x + attention_out')}><path d="M${X.emb+EW/2},${top-4} C${X.emb+EW/2},${arcY} ${X.emb+EW/2+30},${arcY} ${X.emb+EW/2+60},${arcY} H${X.r1-50} C${X.r1},${arcY} ${X.r1},${arcY} ${X.r1},${top-4}" stroke="var(--border)" stroke-width="9" fill="none" opacity=".9"/>${T_((X.emb+X.r1)/2-120,arcY-8,'Residual · original_x (T,1024)','m')}</g>`;
-  s+=`<g class="click" data-open="res2" ${tipA('<b>Residual 2</b><br>out = mid_x + MLP_out')}><path d="M${X.r1},${top-4} C${X.r1},${arcY} ${X.r1+30},${arcY} ${X.r1+60},${arcY} H${X.r2-50} C${X.r2},${arcY} ${X.r2},${arcY} ${X.r2},${top-4}" stroke="var(--border)" stroke-width="9" fill="none" opacity=".9"/>${T_((X.r1+X.r2)/2-60,arcY-8,'Residual · mid_x (T,1024)','m')}</g>`;
+  s+=`<g class="click" data-open="res1" ${tipA(`<b>Residual 1</b><br>original_x is carried around the attention and added back:<br>mid_x = original_x + attention_out`)}><path d="M${X.emb+EW/2},${top-4} C${X.emb+EW/2},${arcY} ${X.emb+EW/2+30},${arcY} ${X.emb+EW/2+60},${arcY} H${X.r1-50} C${X.r1},${arcY} ${X.r1},${arcY} ${X.r1},${top-4}" stroke="var(--border)" stroke-width="9" fill="none" opacity=".9"/>${T_((X.emb+X.r1)/2-120,arcY-8,`Residual · original_x (T,${D})`,'m')}</g>`;
+  s+=`<g class="click" data-open="res2" ${tipA('<b>Residual 2</b><br>out = mid_x + MLP_out')}><path d="M${X.r1},${top-4} C${X.r1},${arcY} ${X.r1+30},${arcY} ${X.r1+60},${arcY} H${X.r2-50} C${X.r2},${arcY} ${X.r2},${arcY} ${X.r2},${top-4}" stroke="var(--border)" stroke-width="9" fill="none" opacity=".9"/>${T_((X.r1+X.r2)/2-60,arcY-8,`Residual · mid_x (T,${D})`,'m')}</g>`;
   // tokens + embedding
   let g='';
-  for(let i=0;i<T;i++){const isNew=i===S.lastGen;g+=`<g data-hl="${i}" ${tipA(`<b>"${esc(toks[i])}"</b> · token id ${S.tokens[i].id} · position ${i}<br>row of X: (1, 1024)`)}>${T_(X.tok,Y(i)+4,toks[i].length>12?toks[i].slice(0,11)+'…':toks[i],'',`text-anchor="end" style="font-size:13px;${isNew?'fill:var(--primary);font-weight:600':''}"`)}${hstrip(X.emb,Y(i)-shh/2,EW,shh,tr.x,i*D,D,DIV,sc.x,10)}</g>`;}
-  s+=`<g class="click" data-open="emb">${g}${T_(X.emb+EW/2,bottom+18,`(${T}, 1024)`,'m','text-anchor="middle"')}</g>`;
+  for(let i=0;i<T;i++){const isNew=i===S.lastGen;g+=`<g data-hl="${i}" ${tipA(`<b>"${esc(toks[i])}"</b> · token id ${S.tokens[i].id} · position ${i}<br>row of X: (1, ${D})`)}>${T_(X.tok,Y(i)+4,toks[i].length>12?toks[i].slice(0,11)+'…':toks[i],'',`text-anchor="end" style="font-size:13px;${isNew?'fill:var(--primary);font-weight:600':''}"`)}${hstrip(X.emb,Y(i)-shh/2,EW,shh,tr.x,i*D,D,DIV,sc.x,10)}</g>`;}
+  s+=`<g class="click" data-open="emb">${g}${T_(X.emb+EW/2,bottom+18,`(${T}, ${D})`,'m','text-anchor="middle"')}</g>`;
   // LN1
   s+=`<g class="click" data-open="ln1" ${tipA('<b>LayerNorm 1</b> — each row: (x − μ)/σ')}><rect x="${X.ln1}" y="${top}" width="10" height="${gw}" rx="3" fill="${G}.3)"/>${T_(X.ln1-2,top-8,'LN','m')}</g>`;
   // QKV strips
   g='';for(let i=0;i<T;i++){g+=hstrip(X.qkv,Y(i)-shh/2,QW,shh,tr.Q,i*D,D,HUE(C3.Q),sc.q,4)+hstrip(X.qkv+QW+3,Y(i)-shh/2,QW,shh,tr.K,i*kvDim,kvDim,HUE(C3.K),sc.k,4)+hstrip(X.qkv+2*QW+6,Y(i)-shh/2,QW,shh,tr.V,i*kvDim,kvDim,HUE(C3.V),sc.v,4);}
-  s+=`<g class="click" data-open="qkv" ${tipA(`<b>Q · K · V projection</b> (${gqa?'GQA':'MHA'})<br>X (T,1024) @ W_qkv (1024,${gqa?2048:3072}) + b → (T,${gqa?2048:3072})<br>Q (T,1024), K (T,${kvDim}), V (T,${kvDim})`)}>${g}${T_(X.qkv+1,top-8,'Q','',`style="fill:rgb(${C3.Q});font-weight:600"`)}${T_(X.qkv+QW+4,top-8,'K','',`style="fill:rgb(${C3.K});font-weight:600"`)}${T_(X.qkv+2*QW+7,top-8,'V','',`style="fill:rgb(${C3.V});font-weight:600"`)}${T_(X.qkv+(3*QW+6)/2,top-23,`(${T}, ${gqa?2048:3072})`,'m','text-anchor="middle"')}</g>`;
-  s+=T_(X.qkvE+30,top-8,gqa?'Q 512|512':'split','m','text-anchor="middle"')+T_(X.qkvE+30,top+6,gqa?'KV shared':'512 | 512','m','text-anchor="middle"');
+  s+=`<g class="click" data-open="qkv" ${tipA(`<b>Q · K · V projection</b> (${gqa?'GQA':'MHA'})<br>X (T,${D}) @ W_qkv (${D},${qkvOut}) + b → (T,${qkvOut})<br>Q (T,${D}), K (T,${kvDim}), V (T,${kvDim})`)}>${g}${T_(X.qkv+1,top-8,'Q','',`style="fill:rgb(${C3.Q});font-weight:600"`)}${T_(X.qkv+QW+4,top-8,'K','',`style="fill:rgb(${C3.K});font-weight:600"`)}${T_(X.qkv+2*QW+7,top-8,'V','',`style="fill:rgb(${C3.V});font-weight:600"`)}${T_(X.qkv+(3*QW+6)/2,top-23,`(${T}, ${qkvOut})`,'m','text-anchor="middle"')}</g>`;
+  s+=T_(X.qkvE+36,top-8,gqa?`Q: ${H}×${DH}`:`split ${H}×${DH}`,'m','text-anchor="middle"')+T_(X.qkvE+36,top+6,gqa?`KV: ${HKV_GQA}×${DH} grp`:`Q·K·V (${DH})`,'m','text-anchor="middle"');
   // head panel
   const hc=C3.H[h];
   s+=`<rect x="${X.hp+8}" y="${hpTop+8}" width="${X.hpE-X.hp}" height="${hpBot-hpTop}" rx="12" fill="var(--card)" stroke="var(--border)"/>`;
   s+=`<rect x="${X.hp}" y="${hpTop}" width="${X.hpE-X.hp}" height="${hpBot-hpTop}" rx="12" fill="var(--card)" stroke="rgb(${hc})" stroke-width="1.5"/>`;
-  s+=T_(X.hp+12,hpTop+20,gqa?`Head ${h+1} · Q ${h*DH}…${h*DH+DH-1} · shared KV (0…511)`:`Head ${h+1} · cols ${h*DH}…${h*DH+DH-1} (512)`,'',`style="font-weight:600;fill:rgb(${hc})"`);
+  s+=T_(X.hp+12,hpTop+20,gqa?`Head ${h+1}/${H} · Q ${h*DH}…${h*DH+DH-1} · KV grp ${kvh+1}/${HKV_GQA} (${ko}…${ko+DH-1})`:`Head ${h+1}/${H} · cols ${h*DH}…${h*DH+DH-1} (${DH})`,'',`style="font-weight:600;fill:rgb(${hc})"`);
   // flows into head (drawn first)
   let fl='';
   for(let i=0;i<T;i++){fl+=`<path data-row="${i}" d="M${X.qkv+QW/2},${Y(i)} H${X.qc}" stroke="rgba(${C3.Q},.45)" stroke-width="1.5" fill="none"/>`;}
@@ -310,25 +310,25 @@ function render(){
   s+=fl;
   // Q column
   g='';for(let i=0;i<T;i++)g+=`<g data-row="${i}">${hstrip(X.qc,Y(i)-shh/2,QCW,shh,tr.Q,i*D+h*DH,DH,HUE(C3.Q),sc.q,6)}<path d="M${X.qc+QCW},${Y(i)} H${X.grid}" stroke="rgba(${C3.Q},.35)" stroke-width="1.2"/></g>`;
-  s+=`<g class="click" data-open="attn" data-step="0" ${tipA(`<b>Query of head ${h+1}</b><br>Q_h = Q[:, ${h*DH}:${h*DH+DH}] → (T, 512)`)}>${g}${T_(X.qc,top-8,'Query','',`style="fill:rgb(${C3.Q})"`)}${T_(X.qc,top-22,`(${T},512)`,'m')}</g>`;
+  s+=`<g class="click" data-open="attn" data-step="0" ${tipA(`<b>Query of head ${h+1}</b><br>Q_h = Q[:, ${h*DH}:${h*DH+DH}] → (T, ${DH})`)}>${g}${T_(X.qc,top-8,'Query','',`style="fill:rgb(${C3.Q})"`)}${T_(X.qc,top-22,`(${T},${DH})`,'m')}</g>`;
   // K strips at top
   g='';for(let j=0;j<T;j++){const gx=X.grid+j*rowH+rowH/2;g+=`<g data-row="${j}">${vstrip(gx-kw/2,top-58,kw,40,tr.K,j*kvDim+ko,DH,HUE(C3.K),sc.k,6)}<path d="M${gx},${top-18} V${top}" stroke="rgba(${C3.K},.35)"/></g>`;}
-  s+=`<g class="click" data-open="attn" data-step="0" ${tipA(`<b>Key of head ${h+1}</b>${gqa?' (shared GQA KV head)':''}<br>K_h = K[:, ${ko}:${ko+DH}] → (T, 512), used as K_hᵀ (512, T)`)}>${g}${T_(X.grid+gw/2,top-64,`Keyᵀ (512, ${T})`,'','text-anchor="middle" style="fill:rgb('+C3.K+')"')}</g>`;
+  s+=`<g class="click" data-open="attn" data-step="0" ${tipA(`<b>Key of head ${h+1}</b>${gqa?` (shared KV grp ${kvh+1})`:''}<br>K_h = K[:, ${ko}:${ko+DH}] → (T, ${DH}), used as K_hᵀ (${DH}, T)`)}>${g}${T_(X.grid+gw/2,top-64,`Keyᵀ (${DH}, ${T})`,'','text-anchor="middle" style="fill:rgb('+C3.K+')"')}</g>`;
   // attention grid
   g=`<rect x="${X.grid}" y="${top}" width="${gw}" height="${gw}" fill="${G}.05)" stroke="var(--border)"/>`;
   const Aw=tr.A[h],Sc=tr.scores[h];
   for(let i=0;i<T;i++)for(let j=0;j<T;j++){const cx=X.grid+j*rowH+rowH/2,cy=Y(i);
     if(j>i){g+=`<circle data-row="${i}" cx="${cx}" cy="${cy}" r="1.6" fill="${G}.45)" ${tipA(`"${esc(toks[i])}" → "${esc(toks[j])}"<br>masked (future) → −∞ → weight 0`)}/>`;continue;}
     const w=Aw[i*T+j],r=Math.max(1.8,rowH*.44*Math.sqrt(w));
-    g+=`<circle data-row="${i}" cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="rgba(${hc},${(.3+.7*w).toFixed(2)})" ${tipA(`Query <b>"${esc(toks[i])}"</b> → Key <b>"${esc(toks[j])}"</b><br>q·k = ${f(Sc[i*T+j])}<br>÷ √512 = ${f(Sc[i*T+j]/SQ)}<br>softmax weight = <b>${f(w)}</b>`)}/>`;}
+    g+=`<circle data-row="${i}" cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="rgba(${hc},${(.3+.7*w).toFixed(2)})" ${tipA(`Query <b>"${esc(toks[i])}"</b> → Key <b>"${esc(toks[j])}"</b><br>q·k = ${f(Sc[i*T+j])}<br>÷ √${DH} = ${f(Sc[i*T+j]/SQ)}<br>softmax weight = <b>${f(w)}</b>`)}/>`;}
   s+=`<g class="click" data-open="attn" data-step="3">${g}</g>`;
   // × V = Out
   s+=T_(X.grid+gw+12,Y((T-1)/2)+5,'×','m','style="font-size:16px"');
   g='';for(let i=0;i<T;i++)g+=`<g data-row="${i}">${hstrip(X.vc,Y(i)-shh/2,EW,shh,tr.V,i*kvDim+ko,DH,HUE(C3.V),sc.v,8)}</g>`;
-  s+=`<g class="click" data-open="attn" data-step="4" ${tipA(`<b>Value of head ${h+1}</b>${gqa?' (shared GQA KV head)':''}<br>V_h = V[:, ${ko}:${ko+DH}] → (T, 512)`)}>${g}${T_(X.vc,top-8,'Value','',`style="fill:rgb(${C3.V})"`)}${T_(X.vc,top-22,`(${T},512)`,'m')}</g>`;
+  s+=`<g class="click" data-open="attn" data-step="4" ${tipA(`<b>Value of head ${h+1}</b>${gqa?` (shared KV grp ${kvh+1})`:''}<br>V_h = V[:, ${ko}:${ko+DH}] → (T, ${DH})`)}>${g}${T_(X.vc,top-8,'Value','',`style="fill:rgb(${C3.V})"`)}${T_(X.vc,top-22,`(${T},${DH})`,'m')}</g>`;
   s+=T_(X.vc+EW+10,Y((T-1)/2)+5,'=','m','style="font-size:16px"');
   g='';for(let i=0;i<T;i++)g+=`<g data-row="${i}">${hstrip(X.out,Y(i)-shh/2,EW,shh,tr.out,i*D+h*DH,DH,HUE(hc),sc.o,8)}</g>`;
-  s+=`<g class="click" data-open="attn" data-step="4" ${tipA(`<b>out_${h+1}</b> = A (T,T) @ V_h (T,512) → (T, 512)`)}>${g}${T_(X.out,top-8,'Out','',`style="fill:rgb(${hc})"`)}${T_(X.out,bottom+18,`(${T}, 512)`,'m')}</g>`;
+  s+=`<g class="click" data-open="attn" data-step="4" ${tipA(`<b>out_${h+1}</b> = A (T,T) @ V_h (T,${DH}) → (T, ${DH})`)}>${g}${T_(X.out,top-8,'Out','',`style="fill:rgb(${hc})"`)}${T_(X.out,bottom+18,`(${T}, ${DH})`,'m')}</g>`;
   s+=T_(X.grid,busY(T)+16,`A (${T}×${T}) softmax · dot = weight`,'m');
   // head pager
   const pgx=X.hpE-12,pgy=hpBot-14;
@@ -336,11 +336,12 @@ function render(){
   s+=`<g class="click" data-act="hp"><rect x="${pgx-52}" y="${pgy-10}" width="22" height="20" rx="5" fill="var(--card)" stroke="var(--border)"/>${T_(pgx-45,pgy+4,'‹')}</g>`;
   s+=`<g class="click" data-act="hn"><rect x="${pgx-26}" y="${pgy-10}" width="22" height="20" rx="5" fill="var(--card)" stroke="var(--border)"/>${T_(pgx-19,pgy+4,'›')}</g>`;
   // concat
-  g='';for(let i=0;i<T;i++){g+=`<g data-row="${i}">${hstrip(X.cat,Y(i)-shh/2,CW/2,shh,tr.out,i*D,DH,HUE(C3.H[0]),sc.o,5)}${hstrip(X.cat+CW/2,Y(i)-shh/2,CW/2,shh,tr.out,i*D+DH,DH,HUE(C3.H[1]),sc.o,5)}</g>`;}
-  s+=`<g class="click" data-open="concat" data-step="0" ${tipA('<b>Concat</b> (not +)<br>[out_1 | out_2] → (T, 512+512) = (T, 1024)')}>${g}${T_(X.cat,top-8,'Concat','m')}${T_(X.cat+CW/2,bottom+18,`(${T}, 1024)`,'m','text-anchor="middle"')}</g>`;
-  s+=`<g class="click" data-open="concat" data-step="1" ${tipA('<b>W_O</b> (1024, 1024)<br>concat (T,1024) @ W_O + b_O → attention_out (T,1024)<br>this mixes the heads')}><rect x="${X.wo}" y="${top}" width="${WOW}" height="${gw}" rx="6" fill="${G}.14)" stroke="var(--border)"/>${T_(X.wo+WOW/2,top+gw/2+4,'W_O','','text-anchor="middle" style="font-weight:600"')}${T_(X.wo-2,top-8,'@','m')}</g>`;
+  const cwH=CW/H;
+  g='';for(let i=0;i<T;i++){let hs='';for(let hh=0;hh<H;hh++)hs+=hstrip(X.cat+hh*cwH,Y(i)-shh/2,cwH,shh,tr.out,i*D+hh*DH,DH,HUE(C3.H[hh]),sc.o,2);g+=`<g data-row="${i}">${hs}</g>`;}
+  s+=`<g class="click" data-open="concat" data-step="0" ${tipA(`<b>Concat</b> (not +)<br>[out_1 | … | out_${H}] → (T, ${H}×${DH}) = (T, ${D})`)}>${g}${T_(X.cat,top-8,'Concat','m')}${T_(X.cat+CW/2,bottom+18,`(${T}, ${D})`,'m','text-anchor="middle"')}</g>`;
+  s+=`<g class="click" data-open="concat" data-step="1" ${tipA(`<b>W_O</b> (${D}, ${D})<br>concat (T,${D}) @ W_O + b_O → attention_out (T,${D})<br>this mixes the ${H} heads`)}><rect x="${X.wo}" y="${top}" width="${WOW}" height="${gw}" rx="6" fill="${G}.14)" stroke="var(--border)"/>${T_(X.wo+WOW/2,top+gw/2+4,'W_O','','text-anchor="middle" style="font-weight:600"')}${T_(X.wo-2,top-8,'@','m')}</g>`;
   g='';for(let i=0;i<T;i++)g+=`<g data-row="${i}">${hstrip(X.att,Y(i)-shh/2,EW,shh,tr.attn,i*D,D,DIV,sc.a,8)}</g>`;
-  s+=`<g class="click" data-open="concat" data-step="1" ${tipA('<b>attention_out</b> (T, 1024)')}>${g}${T_(X.att,top-8,'attn out','m')}${T_(X.att+EW/2,bottom+18,`(${T}, 1024)`,'m','text-anchor="middle"')}</g>`;
+  s+=`<g class="click" data-open="concat" data-step="1" ${tipA(`<b>attention_out</b> (T, ${D})`)}>${g}${T_(X.att,top-8,'attn out','m')}${T_(X.att+EW/2,bottom+18,`(${T}, ${D})`,'m','text-anchor="middle"')}</g>`;
   // plus 1
   g=`<path d="M${X.r1},${top-4} V${bottom-rowH/2}" stroke="var(--border)" stroke-width="3"/>`;
   for(let i=0;i<T;i++)g+=`<g data-row="${i}"><circle cx="${X.r1}" cy="${Y(i)}" r="9" fill="var(--card)" stroke="var(--foreground)"/>${T_(X.r1,Y(i)+4,'+','','text-anchor="middle"')}</g>`;
@@ -349,15 +350,15 @@ function render(){
   s+=`<g class="click" data-open="mlp" data-step="0" ${tipA('<b>LayerNorm 2</b>')}><rect x="${X.ln2}" y="${top}" width="10" height="${gw}" rx="3" fill="${G}.3)"/>${T_(X.ln2-2,top-8,'LN','m')}</g>`;
   g=`<path d="M${X.m0+MW},${top} L${X.mh},${top-34} L${X.mh+HW},${top-34} L${X.m1},${top} L${X.m1},${bottom} L${X.mh+HW},${bottom+34} L${X.mh},${bottom+34} L${X.m0+MW},${bottom} Z" fill="rgba(${C3.M},.07)" stroke="rgba(${C3.M},.3)"/>`;
   for(let i=0;i<T;i++)g+=`<g data-row="${i}">${hstrip(X.m0,Y(i)-shh/2,MW,shh,tr.L2.y,i*D,D,DIV,sc.l2,5)}${hstrip(X.mh,Y(i)-shh/2-2,HW,shh+4,tr.act,i*DFF,DFF,HUE(C3.M),sc.act,14)}${hstrip(X.m1,Y(i)-shh/2,MW,shh,tr.mlp,i*D,D,DIV,sc.m,5)}</g>`;
-  g+=T_(X.m0+MW/2,bottom+18,'1024','m','text-anchor="middle"')+T_(X.mh+HW/2,bottom+52,'4096 · GELU','m','text-anchor="middle"')+T_(X.m1+MW/2,bottom+18,'1024','m','text-anchor="middle"');
+  g+=T_(X.m0+MW/2,bottom+18,`${D}`,'m','text-anchor="middle"')+T_(X.mh+HW/2,bottom+52,`${DFF} · GELU`,'m','text-anchor="middle"')+T_(X.m1+MW/2,bottom+18,`${D}`,'m','text-anchor="middle"');
   g+=T_(X.m0+MW+24,top+gw/2+4,'@W1','m')+T_(X.mh+HW+12,top+gw/2+4,'@W2','m');
-  s+=`<g class="click" data-open="mlp" data-step="1" ${tipA('<b>MLP</b><br>(T,1024) @ W1 (1024,4096) → GELU → @ W2 (4096,1024) → (T,1024)')}>${g}</g>`;
+  s+=`<g class="click" data-open="mlp" data-step="1" ${tipA(`<b>MLP</b><br>(T,${D}) @ W1 (${D},${DFF}) → GELU → @ W2 (${DFF},${D}) → (T,${D})`)}>${g}</g>`;
   // plus 2
   g=`<path d="M${X.r2},${top-4} V${bottom-rowH/2}" stroke="var(--border)" stroke-width="3"/>`;
   for(let i=0;i<T;i++)g+=`<g data-row="${i}"><circle cx="${X.r2}" cy="${Y(i)}" r="9" fill="var(--card)" stroke="var(--foreground)"/>${T_(X.r2,Y(i)+4,'+','','text-anchor="middle"')}</g>`;
   s+=`<g class="click" data-open="res2" ${tipA('<b>block out</b> = mid_x + MLP_out')}>${g}</g>`;
   g='';for(let i=0;i<T;i++)g+=`<g data-row="${i}">${hstrip(X.bo,Y(i)-shh/2,EW,shh,tr.y,i*D,D,DIV,sc.y,8)}</g>`;
-  s+=`<g class="click" data-open="res2" ${tipA(`<b>Block ${b+1} output</b> (T, 1024)${b<NB-1?' → input of block '+(b+2):' → final LayerNorm'}`)}>${g}${T_(X.bo,top-8,'out','m')}${T_(X.bo+EW/2,bottom+18,`(${T}, 1024)`,'m','text-anchor="middle"')}</g>`;
+  s+=`<g class="click" data-open="res2" ${tipA(`<b>Block ${b+1} output</b> (T, ${D})${b<NB-1?' → input of block '+(b+2):' → final LayerNorm'}`)}>${g}${T_(X.bo,top-8,'out','m')}${T_(X.bo+EW/2,bottom+18,`(${T}, ${D})`,'m','text-anchor="middle"')}</g>`;
   // stack of more blocks
   const yC=Y((T-1)/2),stH=Math.max(120,gw*.75);
   g='';for(let i=0;i<T;i++)g+=`<path data-row="${i}" d="${curve(X.bo+EW,Y(i),X.stk,yC)}" stroke="var(--border)" stroke-width="2" fill="none"/>`;
@@ -370,9 +371,9 @@ function render(){
   // final
   const yF=yC;
   s+=`<path d="M${X.stk+SKW},${yF} H${X.fin}" stroke="var(--border)" stroke-width="2"/>`;
-  s+=`<g class="click" data-open="out" data-step="0" ${tipA(`<b>Final LayerNorm, last token only</b><br>"${esc(toks[T-1])}" → (1, 1024)`)}>${hstrip(X.fin,yF-shh/2,EW,shh,F.LF.y,0,D,DIV,sc.f,8)}${T_(X.fin+EW/2,yF-shh/2-22,'last token','m','text-anchor="middle"')}${T_(X.fin+EW/2,yF-shh/2-8,'(1, 1024)','m','text-anchor="middle"')}${T_(X.fin+EW/2,yF+shh/2+16,'"'+(toks[T-1].length>10?toks[T-1].slice(0,9)+'…':toks[T-1])+'"','m','text-anchor="middle"')}</g>`;
+  s+=`<g class="click" data-open="out" data-step="0" ${tipA(`<b>Final LayerNorm, last token only</b><br>"${esc(toks[T-1])}" → (1, ${D})`)}>${hstrip(X.fin,yF-shh/2,EW,shh,F.LF.y,0,D,DIV,sc.f,8)}${T_(X.fin+EW/2,yF-shh/2-22,'last token','m','text-anchor="middle"')}${T_(X.fin+EW/2,yF-shh/2-8,`(1, ${D})`,'m','text-anchor="middle"')}${T_(X.fin+EW/2,yF+shh/2+16,'"'+(toks[T-1].length>10?toks[T-1].slice(0,9)+'…':toks[T-1])+'"','m','text-anchor="middle"')}</g>`;
   s+=`<path d="M${X.fin+EW},${yF} H${X.lm}" stroke="var(--border)" stroke-width="2"/>`;
-  s+=`<g class="click" data-open="out" data-step="1" ${tipA('<b>LM head</b><br>(1,1024) @ W_U (1024, 50257) → logits')}><rect x="${X.lm}" y="${yF-34}" width="${LMW}" height="68" rx="10" fill="${G}.14)" stroke="var(--border)"/>${T_(X.lm+LMW/2,yF-6,'LM head','','text-anchor="middle" style="font-weight:600"')}${T_(X.lm+LMW/2,yF+11,'@ W_U','m','text-anchor="middle"')}${T_(X.lm+LMW/2,yF+26,'(1024, 50k)','m','text-anchor="middle"')}</g>`;
+  s+=`<g class="click" data-open="out" data-step="1" ${tipA(`<b>LM head</b><br>(1,${D}) @ W_U (${D}, 50257) → logits`)}><rect x="${X.lm}" y="${yF-34}" width="${LMW}" height="68" rx="10" fill="${G}.14)" stroke="var(--border)"/>${T_(X.lm+LMW/2,yF-6,'LM head','','text-anchor="middle" style="font-weight:600"')}${T_(X.lm+LMW/2,yF+11,'@ W_U','m','text-anchor="middle"')}${T_(X.lm+LMW/2,yF+26,`(${D}, 50k)`,'m','text-anchor="middle"')}</g>`;
   // probabilities
   g='';const ord=F.order.slice(0,NP),mlab=S.sampMode==='k'?'top-k':'top-p';
   ord.forEach((ci,j)=>{const p=F.probs[ci],y=py(j),kept=F.keep.has(ci);g+=`<path d="${curve(X.lm+LMW,yF,X.pr-112,y-4)}" stroke="var(--border)" fill="none" opacity="${kept?.9:.35}"/>`;
@@ -418,79 +419,84 @@ const TR=()=>S.blocks[S.block];
 function lnView(body,src,L,name,srcName){
   const T=S.tokens.length,cIdx=samp(D,64);
   body.append(expl('ln'));
-  body.append(Elem({R:T,N:D,cIdx,labels:tl(),mats:[{title:srcName,shape:sh(T,1024),get:(r,j)=>src[r*D+j],color:DIV},{title:name,shape:sh(T,1024),get:(r,j)=>L.y[r*D+j],color:DIV}],ops:['→'],
+  body.append(Elem({R:T,N:D,cIdx,labels:tl(),mats:[{title:srcName,shape:sh(T,D),get:(r,j)=>src[r*D+j],color:DIV},{title:name,shape:sh(T,D),get:(r,j)=>L.y[r*D+j],color:DIV}],ops:['→'],
     line:(r,j)=>`token <b>"${esc(tl()[r])}"</b>: μ = ${f(L.mean[r],4)}, σ = ${f(L.std[r],4)}<br>${name}[${r},${j}] = (x − μ) / σ = (${f(src[r*D+j])} − ${fp(L.mean[r])}) / ${f(L.std[r])} = <b>${f(L.y[r*D+j])}</b>`}));
   body.append(code(`mean = x.mean(-1, keepdims=True)                # (${T}, 1)  one μ per token
 var  = x.var(-1, keepdims=True)                 # (${T}, 1)
-x_hat = (x - mean) / np.sqrt(var + 1e-5)        # (${T}, 1024)
-x_hat = x_hat * gamma + beta                    # gamma, beta: (1024,)  (at init: 1, 0)`));
+x_hat = (x - mean) / np.sqrt(var + 1e-5)        # (${T}, ${D})
+x_hat = x_hat * gamma + beta                    # gamma, beta: (${D},)  (at init: 1, 0)`));
 }
 function elemRes(body,a,bb,c,na,nb,nc,key){
   const T=S.tokens.length;body.append(expl(key));
-  body.append(Elem({R:T,N:D,cIdx:samp(D,64),labels:tl(),mats:[{title:na,shape:sh(T,1024),get:(r,j)=>a[r*D+j],color:DIV},{title:nb,shape:sh(T,1024),get:(r,j)=>bb[r*D+j],color:DIV},{title:nc,shape:sh(T,1024),get:(r,j)=>c[r*D+j],color:DIV}],ops:['+','='],
+  body.append(Elem({R:T,N:D,cIdx:samp(D,64),labels:tl(),mats:[{title:na,shape:sh(T,D),get:(r,j)=>a[r*D+j],color:DIV},{title:nb,shape:sh(T,D),get:(r,j)=>bb[r*D+j],color:DIV},{title:nc,shape:sh(T,D),get:(r,j)=>c[r*D+j],color:DIV}],ops:['+','='],
     line:(r,j)=>`${nc}[${r},${j}] = ${na}[${r},${j}] + ${nb}[${r},${j}] = ${f(a[r*D+j])} + ${fp(bb[r*D+j])} = <b>${f(c[r*D+j])}</b>`}));
 }
 const MODALS={
- emb:{title:()=>S.block===0?'Embedding':`Block ${S.block+1} input`,shape:()=>sh(S.tokens.length,1024),render(body){
+ emb:{title:()=>S.block===0?'Embedding':`Block ${S.block+1} input`,shape:()=>sh(S.tokens.length,D),render(body){
    const T=S.tokens.length;
    if(S.block===0){
      body.append(expl('emb'));
      const chips=el('div','flex flex-wrap gap-2');S.tokens.forEach((t,i)=>chips.append(el('span','chip',`<b>${esc(t.text)}</b><span class="muted">→ id ${t.id} · pos ${i}</span>`)));body.append(chips);
-     body.append(Elem({R:T,N:D,cIdx:samp(D,64),labels:tl(),mats:[{title:'E[ids]  token rows',shape:`${sh(T,1024)} ⊂ E (50257, 1024)`,get:(r,j)=>wv(SE,S.tokens[r].id*D+j,STD.E),color:DIV},{title:'P[pos]  position rows',shape:`${sh(T,1024)} ⊂ P (1024, 1024)`,get:(r,j)=>wv(SP,r*D+j,STD.P),color:DIV},{title:'X',shape:sh(T,1024),get:(r,j)=>S.emb.x[r*D+j],color:DIV}],ops:['+','='],
+     body.append(Elem({R:T,N:D,cIdx:samp(D,64),labels:tl(),mats:[{title:'E[ids]  token rows',shape:`${sh(T,D)} ⊂ E (50257, ${D})`,get:(r,j)=>wv(SE,S.tokens[r].id*D+j,STD.E),color:DIV},{title:'P[pos]  position rows',shape:`${sh(T,D)} ⊂ P (1024, ${D})`,get:(r,j)=>wv(SP,r*D+j,STD.P),color:DIV},{title:'X',shape:sh(T,D),get:(r,j)=>S.emb.x[r*D+j],color:DIV}],ops:['+','='],
        line:(r,j)=>`X[${r},${j}] = E[${S.tokens[r].id},${j}] + P[${r},${j}] = ${f(wv(SE,S.tokens[r].id*D+j,STD.E))} + ${fp(wv(SP,r*D+j,STD.P))} = <b>${f(S.emb.x[r*D+j])}</b>`}));
      body.append(code(`ids = np.array([${S.tokens.map(t=>t.id).join(', ')}])   # (${T},)
-X = E[ids] + P[np.arange(${T})]     # E: (50257, 1024), P: (1024, 1024)  →  X: (${T}, 1024)`));
+X = E[ids] + P[np.arange(${T})]     # E: (50257, ${D}), P: (1024, ${D})  →  X: (${T}, ${D})`));
    }else{
      body.append(expl('embB'));const tr=TR();
-     body.append(Heat({R:T,C:64,get:(r,c)=>tr.x[r*D+samp(D,64)[c]],cw:6,ch:16,color:DIV,labels:tl(),title:`output of block ${S.block}`,shape:sh(T,1024)}).wrap);
+     body.append(Heat({R:T,C:64,get:(r,c)=>tr.x[r*D+samp(D,64)[c]],cw:6,ch:16,color:DIV,labels:tl(),title:`output of block ${S.block}`,shape:sh(T,D)}).wrap);
      const bt=el('button','btn',`‹ go to block ${S.block}`);bt.onclick=()=>{S.block--;render();renderModal();};body.append(bt);
-     body.append(code(`x = block_${S.block}(x)      # (${T}, 1024) → (${T}, 1024)`));
+     body.append(code(`x = block_${S.block}(x)      # (${T}, ${D}) → (${T}, ${D})`));
    }}},
- ln1:{title:()=>'LayerNorm 1',shape:()=>sh(S.tokens.length,1024),render(body){const tr=TR();lnView(body,tr.x,tr.L1,'x_hat','x (original_x)');}},
- qkv:{title:()=>'Query · Key · Value',shape:()=>{const gqa=TR().mode==='gqa';return `X ${sh(S.tokens.length,1024)} @ W ${sh(1024,gqa?2048:3072)}`;},steps:['Fused W_qkv','W_Q only','W_K only','W_V only','Split into heads','LayerNorm before'],render(body,st){
-   const tr=TR(),T=S.tokens.length,s=tr.s,gqa=tr.mode==='gqa',kvDim=tr.kvDim;
+ ln1:{title:()=>'LayerNorm 1',shape:()=>sh(S.tokens.length,D),render(body){const tr=TR();lnView(body,tr.x,tr.L1,'x_hat','x (original_x)');}},
+ qkv:{title:()=>'Query · Key · Value',shape:()=>{const tr=TR();return `X ${sh(S.tokens.length,D)} @ W ${sh(D,D+2*tr.kvDim)}`;},steps:['Fused W_qkv','W_Q only','W_K only','W_V only','Split into heads','LayerNorm before'],render(body,st){
+   const tr=TR(),T=S.tokens.length,s=tr.s,gqa=tr.mode==='gqa',kvDim=tr.kvDim,qkvOut=D+2*kvDim;
    const parts=[[s.q,tr.Q,tr.bq,C3.Q,'Q',D],[s.k,tr.K,tr.bk,C3.K,'K',kvDim],[s.v,tr.V,tr.bv,C3.V,'V',kvDim]];
    if(st===0){body.append(expl(gqa?'qkv_gqa':'qkv'));
-     const totalN=D+2*kvDim,nIdx=[...samp(D,32),...samp(kvDim,32,D),...samp(kvDim,32,D+kvDim)];
+     const kvS=gqa?24:32,nIdx=[...samp(D,32),...samp(kvDim,kvS,D),...samp(kvDim,kvS,D+kvDim)];
      const pc=j=>j<D?[parts[0],j]:j<D+kvDim?[parts[1],j-D]:[parts[2],j-D-kvDim];
-     body.append(MatMul({K:D,N:totalN,kIdx:samp(D,48),nIdx,
-       A:{R:T,get:(r,k)=>tr.L1.y[r*D+k],labels:tl(),title:'Embeddings (after LN)',shape:sh(T,1024),sym:'X'},
-       B:{get:(k,j)=>{const[p,jj]=pc(j);return pw(p[0],k*p[5]+jj,STD.qkv);},title:'Q·K·V Weights',shape:sh(1024,totalN),sym:'W_qkv',color:(n,r,c)=>HUE(pc(nIdx[c])[0][3])(n)},
-       bias:{get:j=>{const[p,jj]=pc(j);return p[2][jj];},title:'Q·K·V Bias',shape:`(${totalN})`,color:(n,r,c)=>HUE(pc(nIdx[c])[0][3])(n)},
-       C:{get:(r,j)=>{const[p,jj]=pc(j);return p[1][r*p[5]+jj];},title:'Q·K·V',shape:sh(T,totalN),sym:'QKV',color:(n,r,c)=>HUE(pc(nIdx[c])[0][3])(n)},
+     body.append(MatMul({K:D,N:qkvOut,kIdx:samp(D,48),nIdx,
+       A:{R:T,get:(r,k)=>tr.L1.y[r*D+k],labels:tl(),title:'Embeddings (after LN)',shape:sh(T,D),sym:'X'},
+       B:{get:(k,j)=>{const[p,jj]=pc(j);return pw(p[0],k*p[5]+jj,STD.qkv);},title:'Q·K·V Weights',shape:sh(D,qkvOut),sym:'W_qkv',color:(n,r,c)=>HUE(pc(nIdx[c])[0][3])(n)},
+       bias:{get:j=>{const[p,jj]=pc(j);return p[2][jj];},title:'Q·K·V Bias',shape:`(${qkvOut})`,color:(n,r,c)=>HUE(pc(nIdx[c])[0][3])(n)},
+       C:{get:(r,j)=>{const[p,jj]=pc(j);return p[1][r*p[5]+jj];},title:'Q·K·V',shape:sh(T,qkvOut),sym:'QKV',color:(n,r,c)=>HUE(pc(nIdx[c])[0][3])(n)},
        colName:j=>{const[p,jj]=pc(j);return `#${j} (${p[4]} column ${jj})`;}}));
      const gr=el('div','flex flex-wrap items-center gap-2');gr.append(expl('gpu'));const gb=el('button','btn','⚡ Open GPU · GEMM simulator ↗');gb.onclick=()=>openModal('gpu',0);gr.append(gb);body.append(gr);
      body.append(code(gqa?`original_x = x                                      # saved for the residual
-h = layernorm(x)                                    # (${T}, 1024)
-qkv = h @ W_qkv + b_qkv                             # (${T}, 1024) @ (1024, 2048) → (${T}, 2048)
-q, k, v = qkv[:, :1024], qkv[:, 1024:1536], qkv[:, 1536:]   # Q: (${T}, 1024) · K, V: (${T}, 512) shared!`:`original_x = x                           # saved for the residual
-h = layernorm(x)                         # (${T}, 1024)
-qkv = h @ W_qkv + b_qkv                  # (${T}, 1024) @ (1024, 3072) → (${T}, 3072)
-q, k, v = np.split(qkv, 3, axis=-1)      # each (${T}, 1024)`));
+h = layernorm(x)                                    # (${T}, ${D})
+qkv = h @ W_qkv + b_qkv                             # (${T}, ${D}) @ (${D}, ${qkvOut}) → (${T}, ${qkvOut})
+q, k, v = qkv[:, :${D}], qkv[:, ${D}:${D+kvDim}], qkv[:, ${D+kvDim}:]   # Q: (${T}, ${D}) · K, V: (${T}, ${kvDim}) (${HKV_GQA} KV groups!)`:`original_x = x                           # saved for the residual
+h = layernorm(x)                         # (${T}, ${D})
+qkv = h @ W_qkv + b_qkv                  # (${T}, ${D}) @ (${D}, ${qkvOut}) → (${T}, ${qkvOut})
+q, k, v = np.split(qkv, 3, axis=-1)      # each (${T}, ${D})`));
    }else if(st<=3){const [sd,M,bias,col,nm,dim]=parts[st-1];body.append(expl(gqa?'qkvW_gqa':'qkvW'));
-     body.append(MatMul({K:D,N:dim,kIdx:samp(D,48),nIdx:samp(dim,64),A:{R:T,get:(r,k)=>tr.L1.y[r*D+k],labels:tl(),title:'X (after LN)',shape:sh(T,1024),sym:'X'},
-       B:{get:(k,j)=>pw(sd,k*dim+j,STD.qkv),title:'W_'+nm,shape:sh(1024,dim),sym:'W_'+nm,color:HUE(col)},bias:{get:j=>bias[j],title:'b_'+nm,shape:`(${dim})`,color:HUE(col)},
+     body.append(MatMul({K:D,N:dim,kIdx:samp(D,48),nIdx:samp(dim,64),A:{R:T,get:(r,k)=>tr.L1.y[r*D+k],labels:tl(),title:'X (after LN)',shape:sh(T,D),sym:'X'},
+       B:{get:(k,j)=>pw(sd,k*dim+j,STD.qkv),title:'W_'+nm,shape:sh(D,dim),sym:'W_'+nm,color:HUE(col)},bias:{get:j=>bias[j],title:'b_'+nm,shape:`(${dim})`,color:HUE(col)},
        C:{get:(r,j)=>M[r*dim+j],title:nm,shape:sh(T,dim),sym:nm,color:HUE(col)}}));
-     body.append(code(`${nm.toLowerCase()} = h @ W_${nm} + b_${nm}     # (${T}, 1024) @ (1024, ${dim}) → (${T}, ${dim})`));
+     body.append(code(`${nm.toLowerCase()} = h @ W_${nm} + b_${nm}     # (${T}, ${D}) @ (${D}, ${dim}) → (${T}, ${dim})`));
    }else if(st===4){body.append(expl(gqa?'split_gqa':'split'));
      const grid=el('div','flex flex-wrap gap-6');
-     parts.forEach(([sd,M,bias,col,nm,dim])=>{const g=el('div','flex flex-col gap-2');g.append(el('div','text-sm font-semibold',`${nm} ${sh(T,dim)}`));const r=el('div','flex gap-3 items-start');
+     parts.forEach(([sd,M,bias,col,nm,dim])=>{const g=el('div','flex flex-col gap-2');g.append(el('div','text-sm font-semibold',`${nm} ${sh(T,dim)}`));const r=el('div','flex flex-wrap gap-2 items-start');
        if(gqa&&nm!=='Q'){
-         const hm=Heat({R:T,C:32,get:(rr,c)=>M[rr*DH+samp(DH,32)[c]],cw:5,ch:14,color:HUE(col),labels:tl(),title:`shared by Head 1 & Head 2`,shape:sh(T,512)});
-         hm.wrap.style.outline=`2px dashed rgb(${col})`;hm.wrap.style.borderRadius='6px';hm.wrap.style.padding='4px';r.append(hm.wrap);
+         for(let kv=0;kv<HKV_GQA;kv++){
+           const qFrom=kv*GS+1,qTo=qFrom+GS-1;
+           const hm=Heat({R:T,C:16,get:(rr,c)=>M[rr*dim+kv*DH+samp(DH,16)[c]],cw:4,ch:14,color:HUE(col),labels:kv===0?tl():null,title:`KV grp ${kv+1} → H${qFrom}–${qTo}`,shape:sh(T,DH)});
+           hm.wrap.style.outline=`2px dashed rgb(${col})`;hm.wrap.style.borderRadius='6px';hm.wrap.style.padding='4px';r.append(hm.wrap);
+         }
        }else{
-         for(let h=0;h<H;h++){const hm=Heat({R:T,C:32,get:(rr,c)=>M[rr*dim+samp(DH,32,h*DH)[c]],cw:5,ch:14,color:HUE(col),labels:h===0?tl():null,title:`head ${h+1}: ${nm}[:, ${h*DH}:${h*DH+DH}]`,shape:sh(T,512)});hm.wrap.style.outline=`2px solid rgb(${C3.H[h]})`;hm.wrap.style.borderRadius='6px';hm.wrap.style.padding='4px';r.append(hm.wrap);}
+         for(let hh=0;hh<H;hh++){const hm=Heat({R:T,C:16,get:(rr,c)=>M[rr*dim+samp(DH,16,hh*DH)[c]],cw:3,ch:14,color:HUE(col),labels:hh===0?tl():null,title:`H${hh+1}: ${nm}[:,${hh*DH}:${hh*DH+DH}]`,shape:sh(T,DH)});hm.wrap.style.outline=`2px solid rgb(${C3.H[hh]})`;hm.wrap.style.borderRadius='6px';hm.wrap.style.padding='4px';r.append(hm.wrap);}
        }
        g.append(r);grid.append(g);});
      body.append(grid);
-     body.append(code(gqa?`q1, q2 = q[:, 0:512], q[:, 512:1024]   # 2 separate Q heads: (${T}, 512) each
-# k and v are NOT split — 1 shared KV head (${T}, 512) serves BOTH q1 and q2! (GQA)`:`s1, s2 = slice(0, 512), slice(512, 1024)
-q1, k1, v1 = q[:, s1], k[:, s1], v[:, s1]    # head 1: each (${T}, 512)
-q2, k2, v2 = q[:, s2], k[:, s2], v[:, s2]    # head 2: each (${T}, 512)  ← own K and V (MHA)`));
+     body.append(code(gqa?`Q_heads = q.reshape(${T}, ${H}, ${DH})          # ${H} Query heads: (${T}, ${DH}) each
+KV_grps = k.reshape(${T}, ${HKV_GQA}, ${DH})    # ${HKV_GQA} Key/Value groups (${GS} Q heads share each KV!):
+# Group 1 (Heads 1, 2, 3) → k[:, 0:${DH}],   v[:, 0:${DH}]
+# Group 2 (Heads 4, 5, 6) → k[:, ${DH}:${2*DH}], v[:, ${DH}:${2*DH}]`:`Q_heads = q.reshape(${T}, ${H}, ${DH})   # ${H} Query heads: (${T}, ${DH}) each
+K_heads = k.reshape(${T}, ${H}, ${DH})   # ${H} Key heads   (every head has its own K)
+V_heads = v.reshape(${T}, ${H}, ${DH})   # ${H} Value heads (every head has its own V)`));
    }else lnView(body,tr.x,tr.L1,'x_hat','x (original_x)');
  }},
- attn:{title:()=>`Attention · head ${S.head+1}`,shape:()=>{const tr=TR(),gqa=tr.mode==='gqa';return gqa?`Q cols ${S.head*DH}…${S.head*DH+DH-1} · shared KV 0…511`:`columns ${S.head*DH}…${S.head*DH+DH-1}`;},head:true,steps:['① Q_h · K_hᵀ','② ÷ √512','③ causal mask','④ softmax','⑤ A · V_h'],render(body,st){
-   const tr=TR(),T=S.tokens.length,h=S.head,o=h*DH,gqa=tr.mode==='gqa',kvDim=tr.kvDim,ko=gqa?0:o,Sc=tr.scores[h],Aw=tr.A[h],L=tl(),hc=C3.H[h];
+ attn:{title:()=>`Attention · head ${S.head+1}`,shape:()=>{const tr=TR(),gqa=tr.mode==='gqa',kvh=gqa?Math.floor(S.head/GS):S.head,ko=kvh*DH;return gqa?`Q cols ${S.head*DH}…${S.head*DH+DH-1} · KV grp ${kvh+1} (${ko}…${ko+DH-1})`:`columns ${S.head*DH}…${S.head*DH+DH-1}`;},head:true,steps:['① Q_h · K_hᵀ',`② ÷ √${DH}`,'③ causal mask','④ softmax','⑤ A · V_h'],render(body,st){
+   const tr=TR(),T=S.tokens.length,h=S.head,o=h*DH,gqa=tr.mode==='gqa',kvDim=tr.kvDim,kvh=gqa?Math.floor(h/GS):h,ko=kvh*DH,Sc=tr.scores[h],Aw=tr.A[h],L=tl(),hc=C3.H[h];
    const cl=L.map(t=>t.length>8?t.slice(0,7)+'…':t);
    if(st===0){
      const sw=el('div','flex flex-wrap items-center gap-2');
@@ -499,41 +505,42 @@ q2, k2, v2 = q[:, s2], k[:, s2], v[:, s2]    # head 2: each (${T}, 512)  ← own
      sw.append(b2,b4);body.append(sw);
      if(!S.attn4d){
        body.append(expl('a0'));
-       body.append(MatMul({K:DH,N:T,kIdx:samp(DH,48),nIdx:[...Array(T).keys()],A:{R:T,get:(r,k)=>tr.Q[r*D+o+k],labels:L,title:'Q_h',shape:sh(T,512),sym:'Q_h',color:HUE(C3.Q)},
-         B:{get:(k,j)=>tr.K[j*kvDim+ko+k],title:gqa?'K_sharedᵀ':'K_hᵀ',shape:sh(512,T),sym:gqa?'K_sharedᵀ':'K_hᵀ',color:HUE(C3.K)},C:{get:(r,j)=>Sc[r*T+j],title:'S = scores',shape:sh(T,T),sym:'S'},colName:j=>`"${L[j]}"`}));
-       body.append(code(gqa?`qh = q[:, ${o}:${o+DH}]                      # head ${h+1} Query (${T}, 512)
-kh = k                                  # shared Key (${T}, 512)
-scores = qh @ kh.T                      # (${T}, 512) @ (512, ${T}) → (${T}, ${T})`:`qh, kh = q[:, ${o}:${o+DH}], k[:, ${o}:${o+DH}]   # (${T}, 512) each
-scores = qh @ kh.T                    # (${T}, 512) @ (512, ${T}) → (${T}, ${T})`));
+       body.append(MatMul({K:DH,N:T,kIdx:samp(DH,48),nIdx:[...Array(T).keys()],A:{R:T,get:(r,k)=>tr.Q[r*D+o+k],labels:L,title:`Q_${h+1}`,shape:sh(T,DH),sym:`Q_${h+1}`,color:HUE(C3.Q)},
+         B:{get:(k,j)=>tr.K[j*kvDim+ko+k],title:gqa?`K_grp${kvh+1}ᵀ`:`K_${h+1}ᵀ`,shape:sh(DH,T),sym:gqa?`K_grp${kvh+1}ᵀ`:`K_${h+1}ᵀ`,color:HUE(C3.K)},C:{get:(r,j)=>Sc[r*T+j],title:'S = scores',shape:sh(T,T),sym:'S'},colName:j=>`"${L[j]}"`}));
+       body.append(code(gqa?`qh = q[:, ${o}:${o+DH}]                      # head ${h+1} Query (${T}, ${DH})
+kh = k[:, ${ko}:${ko+DH}]                      # shared KV group ${kvh+1} Key (${T}, ${DH})
+scores = qh @ kh.T                      # (${T}, ${DH}) @ (${DH}, ${T}) → (${T}, ${T})`:`qh, kh = q[:, ${o}:${o+DH}], k[:, ${o}:${o+DH}]   # (${T}, ${DH}) each
+scores = qh @ kh.T                    # (${T}, ${DH}) @ (${DH}, ${T}) → (${T}, ${T})`));
      }else{
        body.append(expl(gqa?'a0_4d_gqa':'a0_4d'));
        const row=el('div','flex flex-wrap items-center gap-3');
-       row.append(el('span','chip',`<b>Q</b> <span class="font-mono">(1, 2, ${T}, 512)</span>`),op('@'),el('span','chip',`<b>${gqa?'repeat(K,2).mT':'K.mT'}</b> <span class="font-mono">(1, 2, 512, ${T})</span>`),op('='),el('span','chip',`<b>S</b> <span class="font-mono">(1, 2, ${T}, ${T})</span>`));
+       row.append(el('span','chip',`<b>Q</b> <span class="font-mono">(1, ${H}, ${T}, ${DH})</span>`),op('@'),el('span','chip',`<b>${gqa?`repeat(K,${GS}).mT`:'K.mT'}</b> <span class="font-mono">(1, ${H}, ${DH}, ${T})</span>`),op('='),el('span','chip',`<b>S</b> <span class="font-mono">(1, ${H}, ${T}, ${T})</span>`));
        body.append(row);
-       const pair=el('div','flex flex-wrap gap-6');
+       const pair=el('div','flex flex-wrap gap-5');
        for(let hh=0;hh<H;hh++){
          const mx=Math.max(...Array.from(tr.scores[hh],Math.abs))||1;
          const box=el('div','space-y-1');
-         box.append(el('div','text-xs font-semibold',`S[0, ${hh}] — Head ${hh+1} (${T}×${T})`),MatTable({R:T,C:T,get:(a,b)=>tr.scores[hh][a*T+b],fmt:v=>f(v,2),color:v=>DIV(v/mx),rl:L,cl}));
+         const kTag=gqa?` · KV grp ${Math.floor(hh/GS)+1}`:'';
+         box.append(el('div','text-xs font-semibold',`S[0, ${hh}] — Head ${hh+1}${kTag} (${T}×${T})`),MatTable({R:T,C:T,get:(a,b)=>tr.scores[hh][a*T+b],fmt:v=>f(v,2),color:v=>DIV(v/mx),rl:L,cl}));
          pair.append(box);
        }
        body.append(pair);
-       body.append(code(gqa?`Q4 = Q.reshape(1, ${T}, 2, 512).transpose(0, 2, 1, 3)   # (1, 2, ${T}, 512)
-K4 = K.reshape(1, ${T}, 1, 512).transpose(0, 2, 1, 3)   # (1, 1, ${T}, 512) ← 1 shared KV head
-K4 = np.repeat(K4, 2, axis=1)                            # (1, 2, ${T}, 512)
-scores = Q4 @ K4.mT                                      # (1, 2, ${T}, ${T})`:`# Reshape & transpose from (${T}, 1024) → (B=1, H=2, ${T}, 512):
-Q4 = Q.reshape(1, ${T}, 2, 512).transpose(0, 2, 1, 3)   # (1, 2, ${T}, 512)
-K4 = K.reshape(1, ${T}, 2, 512).transpose(0, 2, 1, 3)   # (1, 2, ${T}, 512)
-# K4.T  would be (512, ${T}, 2, 1)  ← WRONG!
+       body.append(code(gqa?`Q4 = Q.reshape(1, ${T}, ${H}, ${DH}).transpose(0, 2, 1, 3)   # (1, ${H}, ${T}, ${DH})
+K4 = K.reshape(1, ${T}, ${HKV_GQA}, ${DH}).transpose(0, 2, 1, 3)   # (1, ${HKV_GQA}, ${T}, ${DH}) ← ${HKV_GQA} KV groups
+K4 = np.repeat(K4, ${GS}, axis=1)                            # (1, ${H}, ${T}, ${DH})
+scores = Q4 @ K4.mT                                      # (1, ${H}, ${T}, ${T})`:`# Reshape & transpose from (${T}, ${D}) → (B=1, H=${H}, ${T}, ${DH}):
+Q4 = Q.reshape(1, ${T}, ${H}, ${DH}).transpose(0, 2, 1, 3)   # (1, ${H}, ${T}, ${DH})
+K4 = K.reshape(1, ${T}, ${H}, ${DH}).transpose(0, 2, 1, 3)   # (1, ${H}, ${T}, ${DH})
+# K4.T  would be (${DH}, ${T}, ${H}, 1)  ← WRONG!
 # K4.mT swaps ONLY the last two axes (-1, -2):
-scores = Q4 @ K4.mT   # (1, 2, ${T}, 512) @ (1, 2, 512, ${T}) → (1, 2, ${T}, ${T})  (both heads in 1 op!)`));
+scores = Q4 @ K4.mT   # (1, ${H}, ${T}, ${DH}) @ (1, ${H}, ${DH}, ${T}) → (1, ${H}, ${T}, ${T})  (all ${H} heads in 1 op!)`));
      }
    }else if(st===1){body.append(expl('a1'));
      const r=el('div','flex flex-wrap gap-6 items-start');const mx=Math.max(...Array.from(Sc,Math.abs))||1;
      const w1=el('div','space-y-1');w1.append(el('div','text-xs font-semibold','S = Q_h·K_hᵀ'),MatTable({R:T,C:T,get:(a,b)=>Sc[a*T+b],fmt:v=>f(v,2),color:v=>DIV(v/mx),rl:L,cl}));
-     const w2=el('div','space-y-1');w2.append(el('div','text-xs font-semibold','S / √512  (÷ 22.627)'),MatTable({R:T,C:T,get:(a,b)=>Sc[a*T+b]/SQ,fmt:v=>f(v,3),color:v=>DIV(v*SQ/mx),rl:L,cl}));
-     r.append(w1,op('÷ 22.63 →'),w2);body.append(r);
-     body.append(code(`scores = scores / np.sqrt(512)       # √512 = ${SQ.toFixed(3)}`));
+     const w2=el('div','space-y-1');w2.append(el('div','text-xs font-semibold',`S / √${DH}  (÷ ${SQ.toFixed(3)})`),MatTable({R:T,C:T,get:(a,b)=>Sc[a*T+b]/SQ,fmt:v=>f(v,3),color:v=>DIV(v*SQ/mx),rl:L,cl}));
+     r.append(w1,op(`÷ ${SQ.toFixed(2)} →`),w2);body.append(r);
+     body.append(code(`scores = scores / np.sqrt(${DH})       # √${DH} = ${SQ.toFixed(3)}`));
    }else if(st===2){body.append(expl('a2'));const mx=Math.max(...Array.from(Sc,Math.abs))/SQ||1;
      body.append(MatTable({R:T,C:T,get:(a,b)=>b>a?-Infinity:Sc[a*T+b]/SQ,fmt:v=>f(v,3),color:v=>v===-Infinity?'rgba(100,116,139,.18)':DIV(v/mx),rl:L,cl}));
      body.append(code(`mask = np.triu(np.ones((${T}, ${T}), dtype=bool), k=1)   # True above the diagonal
@@ -548,66 +555,70 @@ scores[mask] = -np.inf`));
 A = A / A.sum(-1, keepdims=True)      # (${T}, ${T}); every row sums to 1`));
    }else{body.append(expl('a4'));
      body.append(MatMul({K:T,N:DH,kIdx:[...Array(T).keys()],nIdx:samp(DH,64),A:{R:T,get:(r,k)=>k>r?0:Aw[r*T+k],labels:L,title:'A (attention weights)',shape:sh(T,T),sym:'A',color:SEQ(hc),scale:1},
-       B:{get:(k,j)=>tr.V[k*kvDim+ko+j],title:gqa?'V_shared':'V_h',shape:sh(T,512),sym:gqa?'V_shared':'V_h',color:HUE(C3.V)},C:{get:(r,j)=>tr.out[r*D+o+j],title:`out_${h+1}`,shape:sh(T,512),sym:'out_h',color:HUE(hc)}}));
-     body.append(code(gqa?`vh = v                                  # shared Value (${T}, 512)
-out_${h+1} = A @ vh                         # (${T}, ${T}) @ (${T}, 512) → (${T}, 512)`:`vh = v[:, ${o}:${o+DH}]                  # (${T}, 512)
-out_${h+1} = A @ vh                     # (${T}, ${T}) @ (${T}, 512) → (${T}, 512)`));
+       B:{get:(k,j)=>tr.V[k*kvDim+ko+j],title:gqa?`V_grp${kvh+1}`:`V_${h+1}`,shape:sh(T,DH),sym:gqa?`V_grp${kvh+1}`:`V_${h+1}`,color:HUE(C3.V)},C:{get:(r,j)=>tr.out[r*D+o+j],title:`out_${h+1}`,shape:sh(T,DH),sym:'out_h',color:HUE(hc)}}));
+     body.append(code(gqa?`vh = v[:, ${ko}:${ko+DH}]                  # shared KV group ${kvh+1} Value (${T}, ${DH})
+out_${h+1} = A @ vh                         # (${T}, ${T}) @ (${T}, ${DH}) → (${T}, ${DH})`:`vh = v[:, ${o}:${o+DH}]                  # (${T}, ${DH})
+out_${h+1} = A @ vh                     # (${T}, ${T}) @ (${T}, ${DH}) → (${T}, ${DH})`));
    }}},
- concat:{title:()=>'Concat heads · W_O',shape:()=>`${sh(S.tokens.length,1024)} @ ${sh(1024,1024)}`,steps:['① Concat (not +)','② @ W_O (mix heads)'],render(body,st){
+ concat:{title:()=>'Concat heads · W_O',shape:()=>`${sh(S.tokens.length,D)} @ ${sh(D,D)}`,steps:['① Concat (not +)','② @ W_O (mix heads)'],render(body,st){
    const tr=TR(),T=S.tokens.length,L=tl();
    if(st===0){body.append(expl('cat0'));
-     const r=el('div','flex flex-wrap items-center gap-3');
-     const h1=Heat({R:T,C:32,get:(a,c)=>tr.out[a*D+samp(DH,32)[c]],cw:5,ch:16,color:HUE(C3.H[0]),labels:L,title:'out_1',shape:sh(T,512)});
-     const h2=Heat({R:T,C:32,get:(a,c)=>tr.out[a*D+DH+samp(DH,32)[c]],cw:5,ch:16,color:HUE(C3.H[1]),title:'out_2',shape:sh(T,512)});
-     const ci=[...samp(DH,32),...samp(DH,32,DH)];
-     const h3=Heat({R:T,C:64,get:(a,c)=>tr.out[a*D+ci[c]],cw:5,ch:16,color:(n,a,c)=>HUE(C3.H[c<32?0:1])(n),labels:L,title:'concat = [out_1 | out_2]',shape:sh(T,1024)});
-     r.append(h1.wrap,op('|'),h2.wrap,op('→'),h3.wrap);body.append(r);
-     body.append(code(`concat = np.concatenate([out_1, out_2], axis=-1)   # (${T}, 1024)   ← NOT out_1 + out_2 (that would stay (${T}, 512))`));
-   }else{body.append(expl('cat1'));const kIdx=[...samp(DH,24),...samp(DH,24,DH)];
-     body.append(MatMul({K:D,N:D,kIdx,nIdx:samp(D,64),A:{R:T,get:(r,k)=>tr.out[r*D+k],labels:L,title:'concat',shape:sh(T,1024),sym:'concat',color:(n,r,c)=>HUE(C3.H[kIdx[c]<DH?0:1])(n)},
-       B:{get:(k,j)=>pw(tr.s.o,k*D+j,STD.o),title:'W_O',shape:sh(1024,1024),sym:'W_O'},bias:{get:j=>tr.bo[j],title:'b_O',shape:'(1024)'},C:{get:(r,j)=>tr.attn[r*D+j],title:'attention_out',shape:sh(T,1024),sym:'attn_out'}}));
-     body.append(code(`attention_out = concat @ W_O + b_O     # (${T}, 1024) @ (1024, 1024) → (${T}, 1024)`));
+     const r=el('div','flex flex-wrap items-center gap-2');
+     const ci=[];
+     for(let hh=0;hh<H;hh++){
+       const hhm=Heat({R:T,C:14,get:(a,c)=>tr.out[a*D+hh*DH+samp(DH,14)[c]],cw:3,ch:16,color:HUE(C3.H[hh]),labels:hh===0?L:null,title:`out_${hh+1}`,shape:sh(T,DH)});
+       r.append(hhm.wrap);
+       if(hh<H-1)r.append(op('|'));
+       ci.push(...samp(DH,12,hh*DH));
+     }
+     const hCat=Heat({R:T,C:ci.length,get:(a,c)=>tr.out[a*D+ci[c]],cw:3,ch:16,color:(n,a,c)=>HUE(C3.H[Math.floor(c/12)])(n),labels:null,title:`concat = [out_1 | … | out_${H}]`,shape:sh(T,D)});
+     r.append(op('→'),hCat.wrap);body.append(r);
+     body.append(code(`concat = np.concatenate([out_1, ..., out_${H}], axis=-1)   # (${T}, ${D})   ← NOT sum (that would stay (${T}, ${DH}))`));
+   }else{body.append(expl('cat1'));const kIdx=[];for(let hh=0;hh<H;hh++)kIdx.push(...samp(DH,10,hh*DH));
+     body.append(MatMul({K:D,N:D,kIdx,nIdx:samp(D,64),A:{R:T,get:(r,k)=>tr.out[r*D+k],labels:L,title:'concat',shape:sh(T,D),sym:'concat',color:(n,r,c)=>HUE(C3.H[Math.floor(kIdx[c]/DH)])(n)},
+       B:{get:(k,j)=>pw(tr.s.o,k*D+j,STD.o),title:'W_O',shape:sh(D,D),sym:'W_O'},bias:{get:j=>tr.bo[j],title:'b_O',shape:`(${D})`},C:{get:(r,j)=>tr.attn[r*D+j],title:'attention_out',shape:sh(T,D),sym:'attn_out'}}));
+     body.append(code(`attention_out = concat @ W_O + b_O     # (${T}, ${D}) @ (${D}, ${D}) → (${T}, ${D})`));
    }}},
- res1:{title:()=>'Residual 1',shape:()=>sh(S.tokens.length,1024),render(body){const tr=TR();elemRes(body,tr.x,tr.attn,tr.mid,'original_x','attention_out','mid_x','res1');body.append(code('mid_x = original_x + attention_out     # element-wise, shapes stay ('+S.tokens.length+', 1024)'));}},
- res2:{title:()=>'Residual 2 · block output',shape:()=>sh(S.tokens.length,1024),render(body){const tr=TR();elemRes(body,tr.mid,tr.mlp,tr.y,'mid_x','mlp_out','out','res2');body.append(code(`out = mid_x + mlp_out     # (${S.tokens.length}, 1024) → input of ${S.block<NB-1?'block '+(S.block+2):'the final LayerNorm'}`));}},
- mlp:{title:()=>'MLP (feed-forward)',shape:()=>'1024 → 4096 → 1024',steps:['LayerNorm 2','① @ W1 (expand)','② GELU','③ @ W2 (contract)','④ + residual'],render(body,st){
+ res1:{title:()=>'Residual 1',shape:()=>sh(S.tokens.length,D),render(body){const tr=TR();elemRes(body,tr.x,tr.attn,tr.mid,'original_x','attention_out','mid_x','res1');body.append(code('mid_x = original_x + attention_out     # element-wise, shapes stay ('+S.tokens.length+', '+D+')'));}},
+ res2:{title:()=>'Residual 2 · block output',shape:()=>sh(S.tokens.length,D),render(body){const tr=TR();elemRes(body,tr.mid,tr.mlp,tr.y,'mid_x','mlp_out','out','res2');body.append(code(`out = mid_x + mlp_out     # (${S.tokens.length}, ${D}) → input of ${S.block<NB-1?'block '+(S.block+2):'the final LayerNorm'}`));}},
+ mlp:{title:()=>'MLP (feed-forward)',shape:()=>`${D} → ${DFF} → ${D}`,steps:['LayerNorm 2','① @ W1 (expand)','② GELU','③ @ W2 (contract)','④ + residual'],render(body,st){
    const tr=TR(),T=S.tokens.length,L=tl();
    if(st===0)lnView(body,tr.mid,tr.L2,'h','mid_x');
    else if(st===1){body.append(expl('m1'));
-     body.append(MatMul({K:D,N:DFF,kIdx:samp(D,48),nIdx:samp(DFF,96),A:{R:T,get:(r,k)=>tr.L2.y[r*D+k],labels:L,title:'h = LN(mid_x)',shape:sh(T,1024),sym:'h'},
-       B:{get:(k,j)=>pw(tr.s.f1,k*DFF+j,STD.f1),title:'W1',shape:sh(1024,4096),sym:'W1'},bias:{get:j=>tr.b1[j],title:'b1',shape:'(4096)'},C:{get:(r,j)=>tr.hid[r*DFF+j],title:'up',shape:sh(T,4096),sym:'up'}}));
-     body.append(code(`up = h @ W1 + b1          # (${T}, 1024) @ (1024, 4096) → (${T}, 4096)`));
+     body.append(MatMul({K:D,N:DFF,kIdx:samp(D,48),nIdx:samp(DFF,96),A:{R:T,get:(r,k)=>tr.L2.y[r*D+k],labels:L,title:'h = LN(mid_x)',shape:sh(T,D),sym:'h'},
+       B:{get:(k,j)=>pw(tr.s.f1,k*DFF+j,STD.f1),title:'W1',shape:sh(D,DFF),sym:'W1'},bias:{get:j=>tr.b1[j],title:'b1',shape:`(${DFF})`},C:{get:(r,j)=>tr.hid[r*DFF+j],title:'up',shape:sh(T,DFF),sym:'up'}}));
+     body.append(code(`up = h @ W1 + b1          # (${T}, ${D}) @ (${D}, ${DFF}) → (${T}, ${DFF})`));
    }else if(st===2){body.append(expl('m2'));
      const cv=document.createElement('canvas');const wrap=el('div','flex flex-wrap gap-4 items-start');
-     const e=Elem({R:T,N:DFF,cIdx:samp(DFF,64),labels:L,mats:[{title:'up',shape:sh(T,4096),get:(r,j)=>tr.hid[r*DFF+j],color:DIV},{title:'GELU(up)',shape:sh(T,4096),get:(r,j)=>tr.act[r*DFF+j],color:HUE(C3.M)}],ops:['GELU →'],
+     const e=Elem({R:T,N:DFF,cIdx:samp(DFF,64),labels:L,mats:[{title:'up',shape:sh(T,DFF),get:(r,j)=>tr.hid[r*DFF+j],color:DIV},{title:'GELU(up)',shape:sh(T,DFF),get:(r,j)=>tr.act[r*DFF+j],color:HUE(C3.M)}],ops:['GELU →'],
        line:(r,j)=>{const v=tr.hid[r*DFF+j];drawGelu(cv,v);return `GELU(${f(v)}) = 0.5·x·(1 + tanh(√(2/π)·(x + 0.044715·x³))) = <b>${f(tr.act[r*DFF+j])}</b>`;}});
      wrap.append(e,cv);body.append(wrap);
-     body.append(code(`act = 0.5 * up * (1 + np.tanh(np.sqrt(2/np.pi) * (up + 0.044715 * up**3)))   # (${T}, 4096)`));
+     body.append(code(`act = 0.5 * up * (1 + np.tanh(np.sqrt(2/np.pi) * (up + 0.044715 * up**3)))   # (${T}, ${DFF})`));
    }else if(st===3){body.append(expl('m3'));
-     body.append(MatMul({K:DFF,N:D,kIdx:samp(DFF,64),nIdx:samp(D,64),A:{R:T,get:(r,k)=>tr.act[r*DFF+k],labels:L,title:'act',shape:sh(T,4096),sym:'act',color:HUE(C3.M)},
-       B:{get:(k,j)=>pw(tr.s.f2,k*D+j,STD.f2),title:'W2',shape:sh(4096,1024),sym:'W2'},bias:{get:j=>tr.b2[j],title:'b2',shape:'(1024)'},C:{get:(r,j)=>tr.mlp[r*D+j],title:'mlp_out',shape:sh(T,1024),sym:'mlp_out'}}));
-     body.append(code(`mlp_out = act @ W2 + b2   # (${T}, 4096) @ (4096, 1024) → (${T}, 1024)`));
-   }else{elemRes(body,tr.mid,tr.mlp,tr.y,'mid_x','mlp_out','out','res2');body.append(code(`out = mid_x + mlp_out     # (${T}, 1024)`));}
+     body.append(MatMul({K:DFF,N:D,kIdx:samp(DFF,64),nIdx:samp(D,64),A:{R:T,get:(r,k)=>tr.act[r*DFF+k],labels:L,title:'act',shape:sh(T,DFF),sym:'act',color:HUE(C3.M)},
+       B:{get:(k,j)=>pw(tr.s.f2,k*D+j,STD.f2),title:'W2',shape:sh(DFF,D),sym:'W2'},bias:{get:j=>tr.b2[j],title:'b2',shape:`(${D})`},C:{get:(r,j)=>tr.mlp[r*D+j],title:'mlp_out',shape:sh(T,D),sym:'mlp_out'}}));
+     body.append(code(`mlp_out = act @ W2 + b2   # (${T}, ${DFF}) @ (${DFF}, ${D}) → (${T}, ${D})`));
+   }else{elemRes(body,tr.mid,tr.mlp,tr.y,'mid_x','mlp_out','out','res2');body.append(code(`out = mid_x + mlp_out     # (${T}, ${D})`));}
  }},
- out:{title:()=>'Output · next-token probabilities',shape:()=>'(1, 1024) @ (1024, 50257)',steps:['① final LN · last token','② @ W_U → logits','③ temperature · sampling · softmax'],render(body,st){
+ out:{title:()=>'Output · next-token probabilities',shape:()=>`(1, ${D}) @ (${D}, 50257)`,steps:['① final LN · last token','② @ W_U → logits','③ temperature · sampling · softmax'],render(body,st){
    const F=S.final,T=S.tokens.length,L=tl(),lastB=S.blocks[NB-1];
    if(st===0){body.append(expl('o0'));
      const r=el('div','flex flex-wrap gap-4 items-center');
-     const hA=Heat({R:T,C:64,get:(a,c)=>lastB.y[a*D+samp(D,64)[c]],cw:5,ch:16,color:DIV,labels:L,title:`block ${NB} output`,shape:sh(T,1024)});hA.hl(T-1,null);
-     const hB=Heat({R:1,C:64,get:(a,c)=>F.LF.y[samp(D,64)[c]],cw:5,ch:16,color:DIV,labels:[L[T-1]],title:'LN_f(x)[-1]',shape:'(1, 1024)'});
+     const hA=Heat({R:T,C:64,get:(a,c)=>lastB.y[a*D+samp(D,64)[c]],cw:5,ch:16,color:DIV,labels:L,title:`block ${NB} output`,shape:sh(T,D)});hA.hl(T-1,null);
+     const hB=Heat({R:1,C:64,get:(a,c)=>F.LF.y[samp(D,64)[c]],cw:5,ch:16,color:DIV,labels:[L[T-1]],title:'LN_f(x)[-1]',shape:`(1, ${D})`});
      r.append(hA.wrap,op('take last row → LN →'),hB.wrap);body.append(r);
      body.append(el('div','calc',`μ = ${f(F.LF.mean[0],4)} · σ = ${f(F.LF.std[0],4)}`));
-     body.append(code(`h = layernorm_f(x)[-1:]      # (${T}, 1024) → last token (1, 1024)`));
+     body.append(code(`h = layernorm_f(x)[-1:]      # (${T}, ${D}) → last token (1, ${D})`));
    }else if(st===1){
      const sw=el('div','flex flex-wrap items-center gap-2');
      const bS=el('button','tab'+(!S.tie?' on':''),'Separate W_U (demo)');bS.onclick=()=>setTie(false);
      const bT=el('button','tab'+(S.tie?' on':''),'W_U = E.T (GPT-2 weight tying)');bT.onclick=()=>setTie(true);
      sw.append(bS,bT);body.append(sw);
      body.append(expl(S.tie?'o1_tie':'o1'));
-     body.append(MatMul({K:D,N:CANDS.length,kIdx:samp(D,48),nIdx:[...CANDS.keys()],A:{R:1,get:(r,k)=>F.LF.y[k],labels:[L[T-1]],title:'h (last token)',shape:'(1, 1024)',sym:'h'},
-       B:{get:(k,j)=>S.tie?wv(SE,CANDS[j].id*D+k,STD.E):wv(SU,CANDS[j].id*D+k,STD.U),title:(S.tie?'E.T':'W_U')+' (48 of 50257 cols)',shape:'(1024, 50257)',sym:S.tie?'E.T':'W_U'},
+     body.append(MatMul({K:D,N:CANDS.length,kIdx:samp(D,48),nIdx:[...CANDS.keys()],A:{R:1,get:(r,k)=>F.LF.y[k],labels:[L[T-1]],title:'h (last token)',shape:`(1, ${D})`,sym:'h'},
+       B:{get:(k,j)=>S.tie?wv(SE,CANDS[j].id*D+k,STD.E):wv(SU,CANDS[j].id*D+k,STD.U),title:(S.tie?'E.T':'W_U')+' (48 of 50257 cols)',shape:`(${D}, 50257)`,sym:S.tie?'E.T':'W_U'},
        C:{get:(r,j)=>F.logits[j],title:'logits',shape:'(1, 50257)',sym:'logits'},colName:j=>`"${CANDS[j].w}" (id ${CANDS[j].id})`}));
-     body.append(code(S.tie?`logits = h @ E.T            # (1, 1024) @ (1024, 50257) → (1, 50257)  (shared with Embedding E!)`:`logits = h @ W_U            # (1, 1024) @ (1024, 50257) → (1, 50257)\n# GPT-2 uses W_U = E.T (toggle above to compare)`));
+     body.append(code(S.tie?`logits = h @ E.T            # (1, ${D}) @ (${D}, 50257) → (1, 50257)  (shared with Embedding E!)`:`logits = h @ W_U            # (1, ${D}) @ (${D}, 50257) → (1, 50257)\n# GPT-2 uses W_U = E.T (toggle above to compare)`));
    }else{body.append(expl('o2'));
      const ctl=el('div','flex flex-wrap gap-4 items-center text-xs');
      const isK=S.sampMode==='k';
@@ -636,7 +647,7 @@ keep = np.cumsum(probs) - probs < ${S.p.toFixed(2)}      # keep smallest set wit
 p = probs[keep] / probs[keep].sum()
 next_id = np.random.choice(order[keep], p=p)`));
    }}},
- gpu:{title:()=>'GPU · GEMM & Tensor Cores (no loops)',shape:()=>`X ${sh(S.tokens.length,1024)} @ W_Q ${sh(1024,1024)}`,noBlock:true,render(body){
+ gpu:{title:()=>'GPU · GEMM & Tensor Cores (no loops)',shape:()=>`X ${sh(S.tokens.length,D)} @ W_Q ${sh(D,D)}`,noBlock:true,render(body){
    const T=S.tokens.length,tr=TR();
    body.append(expl('gpuModal'));
    const box=el('div','space-y-3');
@@ -647,9 +658,9 @@ next_id = np.random.choice(order[keep], p=p)`));
    const bStep=el('button','btn','Step →'),bAll=el('button','btn pri','Run all'),bRst=el('button','btn','Reset');
    bar.append(bCpu,bGpu,bStep,bAll,bRst);box.append(bar);
    const nIdx=samp(D,cols),kIdx=samp(D,24);
-   const hA=Heat({R:T,C:kIdx.length,get:(r,c)=>tr.L1.y[r*D+kIdx[c]],cw:6,ch:16,color:DIV,labels:tl(),title:'X (after LN)',shape:sh(T,1024)});
-   const hB=Heat({R:kIdx.length,C:cols,get:(r,c)=>pw(tr.s.q,kIdx[r]*D+nIdx[c],STD.qkv),cw:10,ch:6,color:HUE(C3.Q),title:'W_Q',shape:sh(1024,1024)});
-   const hC=Heat({R:T,C:cols,get:(r,c)=>tr.Q[r*D+nIdx[c]],cw:10,ch:16,color:HUE(C3.Q),labels:tl(),title:'Q = X @ W_Q',shape:sh(T,1024)});
+   const hA=Heat({R:T,C:kIdx.length,get:(r,c)=>tr.L1.y[r*D+kIdx[c]],cw:6,ch:16,color:DIV,labels:tl(),title:'X (after LN)',shape:sh(T,D)});
+   const hB=Heat({R:kIdx.length,C:cols,get:(r,c)=>pw(tr.s.q,kIdx[r]*D+nIdx[c],STD.qkv),cw:10,ch:6,color:HUE(C3.Q),title:'W_Q',shape:sh(D,D)});
+   const hC=Heat({R:T,C:cols,get:(r,c)=>tr.Q[r*D+nIdx[c]],cw:10,ch:16,color:HUE(C3.Q),labels:tl(),title:'Q = X @ W_Q',shape:sh(T,D)});
    const row=el('div','flex flex-wrap items-center gap-3');row.append(hA.wrap,op('×'),hB.wrap,op('='),hC.wrap);
    const overlay=el('div','calc'),stats=el('div','text-xs muted');
    box.append(row,overlay,stats);body.append(box);
@@ -659,13 +670,13 @@ next_id = np.random.choice(order[keep], p=p)`));
        const cur=clamp(step,0,totalCells-1),r=Math.floor(cur/cols),c=cur%cols;
        hA.hl(r,null);hB.hl(null,c);hC.hl(r,c);
        const done=Math.min(step+1,totalCells),pct=(done/totalCells*100).toFixed(0);
-       overlay.innerHTML=S.lang==='ar'?`<div dir="rtl" style="font-family:inherit"><b>CPU (تسلسلي):</b> دابا كيحسب الخانة [${r}, ${c}] بوحدها (السطر "${esc(tl()[r])}" × العمود #${nIdx[c]} = 1024 ضربة). باقي ${totalCells-done} خانة فهاد النموذج المصغّر (وفالحقيقة ${T}×1024 = ${T*1024} خانة × 1024 ضربة = ${(T*1024*1024).toLocaleString()} ضربة).</div>`:`<b>CPU (sequential):</b> computing cell [${r}, ${c}] alone (row "${esc(tl()[r])}" × col #${nIdx[c]} = 1024 MACs). Progress: ${done}/${totalCells} preview cells (${pct}%). Full matrix has ${T*1024} cells = ${(T*1024*1024).toLocaleString()} multiply-adds!`;
+       overlay.innerHTML=S.lang==='ar'?`<div dir="rtl" style="font-family:inherit"><b>CPU (تسلسلي):</b> دابا كيحسب الخانة [${r}, ${c}] بوحدها (السطر "${esc(tl()[r])}" × العمود #${nIdx[c]} = ${D} ضربة). باقي ${totalCells-done} خانة فهاد النموذج المصغّر (وفالحقيقة ${T}×${D} = ${T*D} خانة × ${D} ضربة = ${(T*D*D).toLocaleString()} ضربة).</div>`:`<b>CPU (sequential):</b> computing cell [${r}, ${c}] alone (row "${esc(tl()[r])}" × col #${nIdx[c]} = ${D} MACs). Progress: ${done}/${totalCells} preview cells (${pct}%). Full matrix has ${T*D} cells = ${(T*D*D).toLocaleString()} multiply-adds!`;
      }else{
        const wave=step>0;
        hA.hl(wave?null:0,null);hB.hl(null,null);hC.hl(null,null);
-       overlay.innerHTML=S.lang==='ar'?`<div dir="rtl" style="font-family:inherit"><b>GPU (GEMM + Tensor Cores):</b> ${wave?'✅ كلشي تحسب فدقة واحدة!':'كليكي Step أو Run all:'} بلا loop وبلا switch/if — الـ GPU كيقسم المصفوفة لمربعات (tiles) بحال 16×16 وكل Tensor Core كيدير <code>D = A × B + C</code> فنفس الوقت لجميع الـ ${T} tokens والـ 1024 أعمدة.</div>`:`<b>GPU (GEMM + Tensor Cores):</b> ${wave?'✅ All cells computed in parallel waves!':'Click Step or Run all:'} zero Python loops, zero <code>if/switch</code> branches — the GPU tiles X and W into blocks (e.g. 16×16 MMA) and every Tensor Core computes <code>D = A × B + C</code> simultaneously across all ${T} tokens and 1024 columns.`;
+       overlay.innerHTML=S.lang==='ar'?`<div dir="rtl" style="font-family:inherit"><b>GPU (GEMM + Tensor Cores):</b> ${wave?'✅ كلشي تحسب فدقة واحدة!':'كليكي Step أو Run all:'} بلا loop وبلا switch/if — الـ GPU كيقسم المصفوفة لمربعات (tiles) بحال 16×16 وكل Tensor Core كيدير <code>D = A × B + C</code> فنفس الوقت لجميع الـ ${T} tokens والـ ${D} أعمدة.</div>`:`<b>GPU (GEMM + Tensor Cores):</b> ${wave?'✅ All cells computed in parallel waves!':'Click Step or Run all:'} zero Python loops, zero <code>if/switch</code> branches — the GPU tiles X and W into blocks (e.g. 16×16 MMA) and every Tensor Core computes <code>D = A × B + C</code> simultaneously across all ${T} tokens and ${D} columns.`;
      }
-     stats.textContent=`Total work for (${T}, 1024) @ (1024, 1024): ${T} × 1024 × 1024 = ${(T*1024*1024).toLocaleString()} multiply-adds (MACs) · Tensor Cores added in NVIDIA Volta V100 (2017) atop 3D graphics parallel cores.`;
+     stats.textContent=`Total work for (${T}, ${D}) @ (${D}, ${D}): ${T} × ${D} × ${D} = ${(T*D*D).toLocaleString()} multiply-adds (MACs) · Tensor Cores added in NVIDIA Volta V100 (2017) atop 3D graphics parallel cores.`;
    }
    bCpu.onclick=()=>{mode='cpu';step=0;paint();};bGpu.onclick=()=>{mode='gpu';step=0;paint();};
    bStep.onclick=()=>{step=mode==='cpu'?Math.min(step+1,totalCells-1):1;paint();};
@@ -673,7 +684,7 @@ next_id = np.random.choice(order[keep], p=p)`));
    bRst.onclick=()=>{step=0;paint();};
    paint();
    body.append(code(`# NumPy / PyTorch on CPU or GPU — ONE matrix multiply (GEMM), no Python loop:
-Q = X @ W_Q              # (${T}, 1024) @ (1024, 1024) → (${T}, 1024)
+Q = X @ W_Q              # (${T}, ${D}) @ (${D}, ${D}) → (${T}, ${D})
 # Under the hood on GPU (cuBLAS / Tensor Cores):
 #   every 16×16 tile runs:  D = A @ B + C   (same instruction, no branching/switch)`));
  }}
@@ -692,19 +703,19 @@ function setSampVal(v){if(S.sampMode==='k')S.k=Math.round(v);else S.p=v;syncSamp
 function setTie(t){S.tie=t;updateProbs();render();if(S.modal&&S.modal.kind==='out')renderModal();}
 function setText(t){S.text=t;$('#txt').value=t;S.lastGen=-1;S.tokens=tokenize(t);if(!S.tokens.length){S.text='Hello';$('#txt').value='Hello';S.tokens=tokenize('Hello');}compute();}
 function renderGuide(){
-  const ar=S.lang==='ar',gqa=S.mode==='gqa',qkvDim=gqa?2048:3072;
+  const ar=S.lang==='ar',gqa=S.mode==='gqa',qkvDim=D+2*(gqa?HKV_GQA*DH:D);
   $('#subTitle').textContent=(gqa?'GQA':'MHA')+' · NumPy math';
   $('#archDesc').textContent=gqa
-    ?'d_model = 1024 · 2 Q heads × 512, 1 shared KV head (GQA: 50% less KV cache) · MLP 1024→4096→1024 · 6 blocks'
-    :'d_model = 1024 · 2 heads × 512 (MHA: every head has its own Q, K, V) · MLP 1024→4096→1024 · 6 blocks';
+    ?`d_model = ${D} · ${H} Q heads × ${DH}, ${HKV_GQA} shared KV groups (${GS} Q/group, 67% less KV) · MLP ${D}→${DFF}→${D} · ${NB} blocks`
+    :`d_model = ${D} · ${H} heads × ${DH} (MHA: every head has its own Q, K, V) · MLP ${D}→${DFF}→${D} · ${NB} blocks`;
   const steps=[
-    ['emb',0,ar?'① Embedding (T,1024)':'① Embed (T,1024)'],
+    ['emb',0,ar?`① Embedding (T,${D})`:`① Embed (T,${D})`],
     ['ln1',0,ar?'② LN1':'② LN1'],
     ['qkv',0,ar?`③ Q·K·V (T,${qkvDim})`:`③ Q·K·V (T,${qkvDim})`],
-    ['attn',0,ar?'④ Attention (T,512)':'④ Head 1/2 (T,512)'],
+    ['attn',0,ar?`④ Attention (T,${DH})`:`④ ${H} Heads (T,${DH})`],
     ['concat',0,ar?'⑤ Concat + W_O':'⑤ Concat + W_O'],
     ['res1',0,ar?'⑥ + Residual':'⑥ + Residual'],
-    ['mlp',1,ar?'⑦ MLP 1024→4096→1024':'⑦ MLP 1024→4096→1024'],
+    ['mlp',1,ar?`⑦ MLP ${D}→${DFF}→${D}`:`⑦ MLP ${D}→${DFF}→${D}`],
     ['res2',0,ar?'⑧ + Residual':'⑧ + Residual'],
     ['out',1,ar?'⑨ التوقع (LM Head)':'⑨ Next Word']
   ];
@@ -722,8 +733,7 @@ function renderGuide(){
     [`rgb(${C3.Q})`,'Q'],
     [`rgb(${C3.K})`,'K'],
     [`rgb(${C3.V})`,'V'],
-    [`rgb(${C3.H[0]})`,'Head 1'],
-    [`rgb(${C3.H[1]})`,'Head 2'],
+    ...C3.H.map((c,i)=>[`rgb(${c})`,`H${i+1}`]),
     [`rgb(${C3.M})`,'MLP']
   ].map(([c,l])=>`<span class="inline-flex items-center gap-1"><i class="dot" style="background:${c}"></i>${esc(l)}</span>`).join('')
   +`<span class="inline-flex items-center gap-1">● ${esc(ar?'حجم النقطة = الوزن':'dot = weight')}</span>`;
